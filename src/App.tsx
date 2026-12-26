@@ -22,7 +22,6 @@ import { buildPixPayload, normalizePixKey } from './utils/pix';
 
 gsap.registerPlugin(ScrollTrigger);
 
-type HeroAngle = 'front' | 'angle';
 type ProductId = 'veludo' | 'madeira';
 type DrawerView = 'cart' | 'checkout' | 'confirmed';
 
@@ -48,7 +47,6 @@ interface ProductDef {
   cardDesc: string;
   heroSub: string;
   image: string;
-  angleImage?: string;
   dotColor: string;
   unitBasePrice: number;
   defaultKitId: string;
@@ -95,7 +93,6 @@ const PRODUCTS: ProductDef[] = [
     heroSub:
       'Revestimento aveludado antiderrapante, gancho metálico com ponta arredondada, cavas para alças e barra inferior para calças. Um perfil fino que transforma o visual do seu guarda-roupa.',
     image: '/assets/cabide/cabide-hero.png',
-    angleImage: '/assets/cabide/cabide-angle.png',
     dotColor: '#1a1a18',
     unitBasePrice: 4.99,
     defaultKitId: 'veludo-20',
@@ -228,48 +225,103 @@ const FLASH_DEALS: FlashDeal[] = [
 const getProductById = (id: ProductId): ProductDef =>
   PRODUCTS.find((p) => p.id === id) ?? PRODUCTS[0];
 
-const SHOWCASE_STAGES = [
-  {
-    id: 'gancho',
-    tab: 'Gancho',
-    step: '01 / 04',
-    src: '/assets/cabide/cabide-hook.png',
-    alt: 'Macro do gancho metálico cromado com ponta arredondada do cabide de veludo preto',
-    title: 'Gancho metálico com ponta arredondada.',
-    sub: 'Acabamento cromado giratório que desliza suavemente no varão e protege seus dedos e tecidos delicados.',
-    note: 'Aço cromado · Giro 360° · Ponta polida',
-  },
-  {
-    id: 'cavas',
-    tab: 'Cavas',
-    step: '02 / 04',
-    src: '/assets/cabide/cabide-notches.png',
-    alt: 'Detalhe ampliado da cava lateral revestida em veludo para segurar alças finas',
-    title: 'Cavas precisas para alças finas.',
-    sub: 'Entalhes laterais revestidos em veludo mantêm blusas, tops e vestidos de alcinha sempre no lugar.',
-    note: 'Encaixe anatômico · Sem escorregar · Revestimento contínuo',
-  },
-  {
-    id: 'veludo',
-    tab: 'Veludo',
-    step: '03 / 04',
-    src: '/assets/cabide/cabide-velvet.png',
-    alt: 'Close da textura aveludada preta densa que evita que roupas de seda ou cetim escorreguem',
-    title: 'Acabamento aveludado antiderrapante.',
-    sub: 'Superfície macia e de alta aderência para camisas sociais, seda, cetim e malhas sem marcar os ombros.',
-    note: 'Toque aveludado · Alta aderência · Protege tecidos leves',
-  },
-  {
-    id: 'perfil',
-    tab: 'Perfil fino',
-    step: '04 / 04',
-    src: '/assets/cabide/cabide-slim.png',
-    alt: 'Vista lateral macro evidenciando a espessura ultrafina do cabide de veludo',
-    title: 'Perfil fino que multiplica o espaço.',
-    sub: 'Silhueta estreita e uniforme que libera até duas vezes mais área no varão sem abrir mão da firmeza.',
-    note: 'Design ultrafino · Visual padronizado · Mais peças por varão',
-  },
-];
+interface ShowcaseStage {
+  id: string;
+  tab: string;
+  step: string;
+  src: string;
+  alt: string;
+  title: string;
+  sub: string;
+  note: string;
+}
+
+const SHOWCASE_STAGES_BY_MODEL: Record<ProductId, ShowcaseStage[]> = {
+  veludo: [
+    {
+      id: 'veludo-gancho',
+      tab: 'Gancho',
+      step: '01 / 04',
+      src: '/assets/cabide/cabide-hook.png',
+      alt: 'Macro do gancho metálico cromado com ponta arredondada do cabide de veludo preto',
+      title: 'Gancho metálico com ponta arredondada.',
+      sub: 'Acabamento cromado giratório que desliza suavemente no varão e protege seus dedos e tecidos delicados.',
+      note: 'Aço cromado · Giro 360° · Ponta polida',
+    },
+    {
+      id: 'veludo-cavas',
+      tab: 'Cavas',
+      step: '02 / 04',
+      src: '/assets/cabide/cabide-notches.png',
+      alt: 'Detalhe ampliado da cava lateral revestida em veludo para segurar alças finas',
+      title: 'Cavas precisas para alças finas.',
+      sub: 'Entalhes laterais revestidos em veludo mantêm blusas, tops e vestidos de alcinha sempre no lugar.',
+      note: 'Encaixe anatômico · Sem escorregar · Revestimento contínuo',
+    },
+    {
+      id: 'veludo-textura',
+      tab: 'Veludo',
+      step: '03 / 04',
+      src: '/assets/cabide/cabide-velvet.png',
+      alt: 'Close da textura aveludada preta densa que evita que roupas de seda ou cetim escorreguem',
+      title: 'Acabamento aveludado antiderrapante.',
+      sub: 'Superfície macia e de alta aderência para camisas sociais, seda, cetim e malhas sem marcar os ombros.',
+      note: 'Toque aveludado · Alta aderência · Protege tecidos leves',
+    },
+    {
+      id: 'veludo-perfil',
+      tab: 'Perfil fino',
+      step: '04 / 04',
+      src: '/assets/cabide/cabide-slim.png',
+      alt: 'Vista lateral macro evidenciando a espessura ultrafina do cabide de veludo',
+      title: 'Perfil fino que multiplica o espaço.',
+      sub: 'Silhueta estreita e uniforme que libera até duas vezes mais área no varão sem abrir mão da firmeza.',
+      note: 'Design ultrafino · Visual padronizado · Mais peças por varão',
+    },
+  ],
+  madeira: [
+    {
+      id: 'madeira-gancho',
+      tab: 'Gancho',
+      step: '01 / 04',
+      src: '/assets/cabide/cabide-madeira-gancho.png',
+      alt: 'Macro do gancho metálico cromado giratório fixado no topo do cabide de madeira natural',
+      title: 'Gancho metálico cromado reforçado.',
+      sub: 'Ponta arredondada polida com giro 360° e fixação firme na madeira maciça para suportar casacos pesados.',
+      note: 'Aço cromado · Giro 360° · Alta resistência',
+    },
+    {
+      id: 'madeira-cavas',
+      tab: 'Cavas',
+      step: '02 / 04',
+      src: '/assets/cabide/cabide-madeira-cava-loupe.png',
+      alt: 'Detalhe ampliado da cava lateral esculpida na madeira natural envernizada',
+      title: 'Cavas esculpidas na própria madeira.',
+      sub: 'Entalhes laterais lisos e arredondados que seguram alças finas de vestidos e blusas sem puxar fios.',
+      note: 'Acabamento liso · Sem farpas · Encaixe firme',
+    },
+    {
+      id: 'madeira-textura',
+      tab: 'Madeira',
+      step: '03 / 04',
+      src: '/assets/cabide/cabide-madeira-textura.png',
+      alt: 'Close dos veios da madeira maciça natural envernizada no arco central do cabide',
+      title: 'Madeira maciça natural envernizada.',
+      sub: 'Corpo encorpado com junção precisa e verniz suave que preserva o caimento dos ombros de blazers e ternos.',
+      note: 'Veios naturais · Verniz protetor · Estrutura robusta',
+    },
+    {
+      id: 'madeira-barra',
+      tab: 'Barra',
+      step: '04 / 04',
+      src: '/assets/cabide/cabide-madeira-barra-loupe.png',
+      alt: 'Detalhe ampliado da barra inferior cilíndrica de madeira conectada ao canto do cabide',
+      title: 'Barra inferior cilíndrica firme.',
+      sub: 'Travessa robusta em madeira maciça ideal para pendurar calças sociais, saias e conjuntos sem vincar.',
+      note: 'Encaixe reforçado · Suporte para calças · Durabilidade diária',
+    },
+  ],
+};
 
 const formatBRL = (value: number) =>
   value.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
@@ -277,7 +329,7 @@ const formatBRL = (value: number) =>
 export default function App() {
   const [theme, setTheme] = useState<'light' | 'dark'>('light');
   const [heroProductId, setHeroProductId] = useState<ProductId>('veludo');
-  const [heroAngle, setHeroAngle] = useState<HeroAngle>('front');
+  const [detailModel, setDetailModel] = useState<ProductId>('veludo');
   const [activeStage, setActiveStage] = useState<number>(0);
   const [splitPct, setSplitPct] = useState<number>(50);
   const [splitAnimate, setSplitAnimate] = useState<boolean>(false);
@@ -331,6 +383,7 @@ export default function App() {
   const scrollTriggerRef = useRef<ScrollTrigger | null>(null);
 
   const heroProduct = getProductById(heroProductId);
+  const activeStages = SHOWCASE_STAGES_BY_MODEL[detailModel];
   const selectedProduct = getProductById(selectedProductId);
   const selectedKit =
     selectedProduct.kits.find((k) => k.id === selectedKitId) ??
@@ -926,9 +979,11 @@ export default function App() {
               <div className="hero-meta">
                 <span>A partir de {formatBRL(49.9)}</span>
                 <span aria-hidden="true">·</span>
-                <span>Veludo Preto e Madeira Natural</span>
-                <span aria-hidden="true">·</span>
                 <span>Frete grátis acima de {formatBRL(FREE_SHIPPING_THRESHOLD)}</span>
+                <span aria-hidden="true">·</span>
+                <span className="tabular">
+                  CNPJ {storeConfig.pixKeyType === 'cnpj' && normalizedDisplayKey ? normalizedDisplayKey : '66.336.797/0001-00'}
+                </span>
               </div>
             </div>
 
@@ -936,19 +991,9 @@ export default function App() {
               <div className="hero-stage-halo" aria-hidden="true" />
               <div className="hanger-tilt-wrap" ref={tiltWrapRef}>
                 <img
-                  src={
-                    heroProduct.id === 'veludo' && heroAngle === 'angle' && heroProduct.angleImage
-                      ? heroProduct.angleImage
-                      : heroProduct.image
-                  }
-                  alt={
-                    heroProduct.id === 'veludo' && heroAngle === 'angle'
-                      ? 'Cabide de veludo preto CABIDE BOM em vista lateral diagonal mostrando seu perfil fino'
-                      : `${heroProduct.name} CABIDE BOM com gancho metálico cromado e barra inferior`
-                  }
-                  className={`hanger-hero-img${
-                    heroProduct.id === 'veludo' && heroAngle === 'angle' ? ' is-angle' : ''
-                  }`}
+                  src={heroProduct.image}
+                  alt={`${heroProduct.name} CABIDE BOM com gancho metálico cromado e barra inferior`}
+                  className="hanger-hero-img"
                   width={937}
                   height={503}
                 />
@@ -968,10 +1013,7 @@ export default function App() {
                       role="tab"
                       aria-selected={heroProductId === p.id}
                       className={`seg-btn${heroProductId === p.id ? ' is-active' : ''}`}
-                      onClick={() => {
-                        setHeroProductId(p.id);
-                        setHeroAngle('front');
-                      }}
+                      onClick={() => setHeroProductId(p.id)}
                     >
                       <span
                         className="model-dot"
@@ -982,33 +1024,6 @@ export default function App() {
                     </button>
                   ))}
                 </div>
-
-                {heroProduct.angleImage && (
-                  <div
-                    className="segmented-control"
-                    role="tablist"
-                    aria-label="Ângulo de visualização"
-                  >
-                    <button
-                      type="button"
-                      role="tab"
-                      aria-selected={heroAngle === 'front'}
-                      className={`seg-btn${heroAngle === 'front' ? ' is-active' : ''}`}
-                      onClick={() => setHeroAngle('front')}
-                    >
-                      Frente
-                    </button>
-                    <button
-                      type="button"
-                      role="tab"
-                      aria-selected={heroAngle === 'angle'}
-                      className={`seg-btn${heroAngle === 'angle' ? ' is-active' : ''}`}
-                      onClick={() => setHeroAngle('angle')}
-                    >
-                      Diagonal
-                    </button>
-                  </div>
-                )}
               </div>
             </div>
           </div>
@@ -1070,10 +1085,36 @@ export default function App() {
         {/* SEÇÃO 2: Capítulos de Detalhes Macro (Scroll Fixo) */}
         <section id="detalhes" ref={showcaseRef} className="showcase-pin">
           <div className="showcase-viewport">
+            <div className="showcase-model-bar">
+              <div
+                className="segmented-control showcase-model-switch"
+                role="tablist"
+                aria-label="Escolher modelo para ver detalhes macro"
+              >
+                {PRODUCTS.map((p) => (
+                  <button
+                    key={p.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={detailModel === p.id}
+                    className={`seg-btn${detailModel === p.id ? ' is-active' : ''}`}
+                    onClick={() => setDetailModel(p.id)}
+                  >
+                    <span
+                      className="model-dot"
+                      style={{ background: p.dotColor }}
+                      aria-hidden="true"
+                    />
+                    <span>{p.shortName}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+
             <div className="showcase-frames">
-              {SHOWCASE_STAGES.map((stage, i) => (
+              {activeStages.map((stage, i) => (
                 <article
-                  key={stage.id}
+                  key={i}
                   ref={(el) => {
                     frameRefs.current[i] = el;
                   }}
@@ -1081,7 +1122,9 @@ export default function App() {
                 >
                   <div className="showcase-split">
                     <div className="showcase-text">
-                      <p className="showcase-step">{stage.step}</p>
+                      <p className="showcase-step">
+                        {detailModel === 'madeira' ? 'Madeira Natural' : 'Veludo Preto'} · {stage.step}
+                      </p>
                       <h2 className="caption-title">{stage.title}</h2>
                       <p className="caption-sub">{stage.sub}</p>
                       <p className="caption-note">{stage.note}</p>
@@ -1106,9 +1149,9 @@ export default function App() {
             <div
               className="showcase-nav"
               role="tablist"
-              aria-label="Detalhes do cabide"
+              aria-label={`Detalhes do cabide de ${detailModel === 'madeira' ? 'madeira natural' : 'veludo preto'}`}
             >
-              {SHOWCASE_STAGES.map((stage, i) => (
+              {activeStages.map((stage, i) => (
                 <button
                   key={stage.id}
                   type="button"
@@ -1767,6 +1810,12 @@ export default function App() {
                       <span className="guarantee-meta-label">Troca sem burocracia</span>
                     </div>
                   </div>
+                  <p className="guarantee-seal-cnpj tabular">
+                    Loja oficial verificada · CNPJ{' '}
+                    {storeConfig.pixKeyType === 'cnpj' && normalizedDisplayKey
+                      ? normalizedDisplayKey
+                      : '66.336.797/0001-00'}
+                  </p>
                 </div>
               </div>
             </div>
@@ -1779,6 +1828,12 @@ export default function App() {
           <div className="footer-left">
             <span className="footer-brand">CABIDE BOM</span>
             <span>Veludo Preto e Madeira Natural</span>
+            <span className="footer-cnpj tabular">
+              CNPJ{' '}
+              {storeConfig.pixKeyType === 'cnpj' && normalizedDisplayKey
+                ? normalizedDisplayKey
+                : '66.336.797/0001-00'}
+            </span>
           </div>
           <div className="footer-right">
             <button
