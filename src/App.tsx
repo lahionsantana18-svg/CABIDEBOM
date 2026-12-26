@@ -6,9 +6,13 @@ import QRCode from 'qrcode';
 import { initHeroCanvas } from './webgl/heroCanvas';
 import { initSpecsCanvas } from './webgl/specsCanvas';
 import PixSettingsModal from './components/PixSettingsModal';
+import FlashSaleSection, { type FlashDeal } from './components/FlashSaleSection';
+import { VoiceAssistantModal, VoiceHeroButton } from './components/VoiceAssistant';
 import {
+  fetchPublicStoreConfig,
   formatDisplayPixKey,
   formatWhatsAppDigits,
+  hasSavedStoreConfig,
   isValidPaymentUrl,
   loadStoreConfig,
   saveStoreConfig,
@@ -194,6 +198,33 @@ const PRODUCTS: ProductDef[] = [
   },
 ];
 
+const FLASH_DEALS: FlashDeal[] = [
+  {
+    productId: 'veludo',
+    kitId: 'veludo-20',
+    name: 'Cabide de Veludo Preto',
+    kitLabel: 'Kit 20 unidades',
+    image: '/assets/cabide/cabide-hero.png',
+    oldPrice: 119.9,
+    price: 89.9,
+    discountPct: 25,
+    soldPct: 82,
+    statusLabel: 'Restam poucos kits',
+  },
+  {
+    productId: 'madeira',
+    kitId: 'madeira-12',
+    name: 'Cabide de Madeira Natural',
+    kitLabel: 'Kit 12 unidades',
+    image: '/assets/cabide/cabide-madeira.png',
+    oldPrice: 129.9,
+    price: 99.9,
+    discountPct: 23,
+    soldPct: 68,
+    statusLabel: 'Vendendo rápido',
+  },
+];
+
 const getProductById = (id: ProductId): ProductDef =>
   PRODUCTS.find((p) => p.id === id) ?? PRODUCTS[0];
 
@@ -279,6 +310,7 @@ export default function App() {
     loadStoreConfig()
   );
   const [settingsOpen, setSettingsOpen] = useState<boolean>(false);
+  const [voiceOpen, setVoiceOpen] = useState<boolean>(false);
 
   const heroCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const specsCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -327,6 +359,19 @@ export default function App() {
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
   }, [theme]);
+
+  useEffect(() => {
+    if (hasSavedStoreConfig()) return;
+    let cancelled = false;
+    fetchPublicStoreConfig().then((remote) => {
+      if (!cancelled && remote) {
+        setStoreConfig(remote);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -535,13 +580,15 @@ export default function App() {
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && drawerOpen) {
-        setDrawerOpen(false);
+      if (e.key === 'Escape') {
+        if (voiceOpen) setVoiceOpen(false);
+        else if (settingsOpen) setSettingsOpen(false);
+        else if (drawerOpen) setDrawerOpen(false);
       }
     };
     document.addEventListener('keydown', onKeyDown);
     return () => document.removeEventListener('keydown', onKeyDown);
-  }, [drawerOpen]);
+  }, [drawerOpen, settingsOpen, voiceOpen]);
 
   const selectStage = (idx: number) => {
     stageIdxRef.current = idx;
@@ -662,6 +709,40 @@ export default function App() {
       ];
     });
     setConfigQty(1);
+    setDrawerView('cart');
+    setDrawerOpen(true);
+  };
+
+  const handleClaimFlashDeal = (deal: FlashDeal) => {
+    const product = getProductById(deal.productId);
+    const kit = product.kits.find((k) => k.id === deal.kitId);
+    if (!kit) return;
+
+    setSelectedProductId(deal.productId);
+    setSelectedKitId(deal.kitId);
+    setBag((prev) => {
+      const idx = prev.findIndex(
+        (item) => item.productId === deal.productId && item.kitId === deal.kitId
+      );
+      if (idx >= 0) {
+        const next = [...prev];
+        next[idx] = { ...next[idx], qty: next[idx].qty + 1 };
+        return next;
+      }
+      return [
+        ...prev,
+        {
+          productId: product.id,
+          productName: product.name,
+          image: product.image,
+          kitId: kit.id,
+          label: kit.label,
+          units: kit.units,
+          price: deal.price,
+          qty: 1,
+        },
+      ];
+    });
     setDrawerView('cart');
     setDrawerOpen(true);
   };
@@ -838,6 +919,10 @@ export default function App() {
                 </a>
               </div>
 
+              <div className="hero-voice-row">
+                <VoiceHeroButton onClick={() => setVoiceOpen(true)} />
+              </div>
+
               <div className="hero-meta">
                 <span>A partir de {formatBRL(49.9)}</span>
                 <span aria-hidden="true">·</span>
@@ -928,6 +1013,9 @@ export default function App() {
             </div>
           </div>
         </section>
+
+        {/* OFERTA RELÂMPAGO estilo Shopee */}
+        <FlashSaleSection deals={FLASH_DEALS} onClaimDeal={handleClaimFlashDeal} />
 
         {/* COLEÇÃO: Os 2 Modelos CABIDE BOM lado a lado */}
         <section id="colecao" className="collection-section">
@@ -1499,9 +1587,28 @@ export default function App() {
               </div>
 
               <div className="order-price-row">
-                <span className="order-price">
-                  {formatBRL(selectedKit.price * configQty)}
-                </span>
+                {(() => {
+                  const activeFlash = FLASH_DEALS.find(
+                    (d) => d.productId === selectedProduct.id && d.kitId === selectedKit.id
+                  );
+                  return (
+                    <>
+                      <span className="order-price">
+                        {formatBRL(selectedKit.price * configQty)}
+                      </span>
+                      {activeFlash && (
+                        <>
+                          <span className="flash-old-inline">
+                            {formatBRL(activeFlash.oldPrice * configQty)}
+                          </span>
+                          <span className="flash-label-inline">
+                            Oferta Relâmpago · -{activeFlash.discountPct}%
+                          </span>
+                        </>
+                      )}
+                    </>
+                  );
+                })()}
                 <span className="order-unit-price tabular">
                   {formatBRL(unitPrice)} / unidade
                 </span>
@@ -1592,6 +1699,76 @@ export default function App() {
               <p className="order-trust">
                 Frete grátis para pedidos acima de {formatBRL(FREE_SHIPPING_THRESHOLD)} · Envio imediato
               </p>
+
+              <div
+                className="guarantee-seal"
+                role="region"
+                aria-label="Selo de garantia de satisfação e durabilidade"
+              >
+                <div className="guarantee-seal-badge" aria-hidden="true">
+                  <svg
+                    viewBox="0 0 48 48"
+                    width="44"
+                    height="44"
+                    fill="none"
+                    xmlns="http://www.w3.org/2000/svg"
+                  >
+                    <circle
+                      cx="24"
+                      cy="24"
+                      r="22"
+                      stroke="currentColor"
+                      strokeWidth="1.25"
+                      strokeDasharray="2.5 2.5"
+                      opacity="0.55"
+                    />
+                    <path
+                      d="M24 9.5L35 13.8V23.2C35 30.3 30.2 36.2 24 38.5C17.8 36.2 13 30.3 13 23.2V13.8L24 9.5Z"
+                      fill="currentColor"
+                      fillOpacity="0.12"
+                      stroke="currentColor"
+                      strokeWidth="1.8"
+                      strokeLinejoin="round"
+                    />
+                    <path
+                      d="M19.2 23.8L22.5 27.1L29 20.6"
+                      stroke="currentColor"
+                      strokeWidth="2.2"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    />
+                  </svg>
+                </div>
+
+                <div className="guarantee-seal-body">
+                  <div className="guarantee-seal-head">
+                    <span className="guarantee-seal-title">
+                      Garantia de Satisfação e Durabilidade
+                    </span>
+                    <span className="guarantee-seal-verified">Selo verificado</span>
+                  </div>
+                  <p className="guarantee-seal-desc">
+                    Compre com tranquilidade: se não amar seus cabides, devolvemos seu dinheiro.
+                    Estrutura reforçada feita para durar no dia a dia.
+                  </p>
+                  <div className="guarantee-seal-meta">
+                    <div className="guarantee-meta-item">
+                      <span className="guarantee-meta-val tabular">30 dias</span>
+                      <span className="guarantee-meta-label">Satisfação garantida</span>
+                    </div>
+                    <div className="guarantee-meta-sep" aria-hidden="true" />
+                    <div className="guarantee-meta-item">
+                      <span className="guarantee-meta-val tabular">90 dias</span>
+                      <span className="guarantee-meta-label">Contra defeitos de fábrica</span>
+                    </div>
+                    <div className="guarantee-meta-sep" aria-hidden="true" />
+                    <div className="guarantee-meta-item">
+                      <span className="guarantee-meta-val tabular">100%</span>
+                      <span className="guarantee-meta-label">Troca sem burocracia</span>
+                    </div>
+                  </div>
+                </div>
+              </div>
             </div>
           </div>
         </section>
@@ -2087,6 +2264,11 @@ export default function App() {
         config={storeConfig}
         onSave={handleSaveStoreConfig}
         onClose={() => setSettingsOpen(false)}
+      />
+
+      <VoiceAssistantModal
+        open={voiceOpen}
+        onClose={() => setVoiceOpen(false)}
       />
     </>
   );

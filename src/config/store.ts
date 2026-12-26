@@ -59,6 +59,14 @@ export function loadStoreConfig(): StorePaymentConfig {
   }
 }
 
+export function hasSavedStoreConfig(): boolean {
+  try {
+    return Boolean(window.localStorage.getItem(STORAGE_KEY));
+  } catch {
+    return false;
+  }
+}
+
 export function saveStoreConfig(config: StorePaymentConfig): void {
   try {
     window.localStorage.setItem(STORAGE_KEY, JSON.stringify(config));
@@ -67,12 +75,51 @@ export function saveStoreConfig(config: StorePaymentConfig): void {
   }
 }
 
+export async function fetchPublicStoreConfig(): Promise<StorePaymentConfig | null> {
+  try {
+    const res = await fetch('/api/config/public', {
+      headers: { Accept: 'application/json' },
+    });
+    if (!res.ok) return null;
+    const data = (await res.json()) as Partial<StorePaymentConfig>;
+    const validTypes: PixKeyType[] = ['cpf', 'cnpj', 'email', 'phone', 'evp'];
+    const pixKeyType =
+      data.pixKeyType && validTypes.includes(data.pixKeyType)
+        ? data.pixKeyType
+        : DEFAULT_STORE_CONFIG.pixKeyType;
+    const cardUrl =
+      typeof data.cardPaymentUrl === 'string' && isValidPaymentUrl(data.cardPaymentUrl)
+        ? data.cardPaymentUrl.trim()
+        : '';
+
+    return {
+      pixKeyType,
+      pixKey:
+        typeof data.pixKey === 'string' && data.pixKey.trim()
+          ? data.pixKey.trim()
+          : DEFAULT_STORE_CONFIG.pixKey,
+      merchantName:
+        typeof data.merchantName === 'string' && data.merchantName.trim()
+          ? data.merchantName.trim()
+          : DEFAULT_STORE_CONFIG.merchantName,
+      merchantCity:
+        typeof data.merchantCity === 'string' && data.merchantCity.trim()
+          ? data.merchantCity.trim()
+          : DEFAULT_STORE_CONFIG.merchantCity,
+      whatsapp: typeof data.whatsapp === 'string' ? data.whatsapp.trim() : '',
+      cardPaymentUrl: cardUrl,
+    };
+  } catch {
+    return null;
+  }
+}
+
 export function isValidPaymentUrl(url: string): boolean {
   const trimmed = url.trim();
   if (!trimmed) return false;
   try {
     const parsed = new URL(trimmed);
-    return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+    return parsed.protocol === 'https:';
   } catch {
     return false;
   }

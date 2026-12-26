@@ -1,4 +1,4 @@
-// Interactive 3D Rotating Architectural Wireframe of Forma Hangers (Veludo & Madeira)
+// Interactive 3D Rotating Architectural Wireframe of CABIDE BOM Hangers (Veludo & Madeira)
 interface Point3D {
   x: number;
   y: number;

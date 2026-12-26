@@ -1,6 +1,6 @@
 {
-  "name": "Forma — Cabide de Veludo Preto",
-  "description": "Loja oficial do Cabide de Veludo Preto Forma: perfil fino antiderrapante, gancho metálico com ponta arredondada, cavas para alças e barra inferior para calças.",
-  "requestFramePermissions": [],
-  "majorCapabilities": []
+  "name": "CABIDE BOM — Cabides de Veludo e Madeira",
+  "description": "Loja oficial CABIDE BOM: Cabide de Veludo Preto antiderrapante e Cabide de Madeira Natural maciça com gancho metálico cromado, cavas para alças e barra inferior para calças.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }
