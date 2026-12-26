@@ -6,35 +6,31 @@ import {
   ThinkingLevel,
   Type,
 } from '@google/genai';
-import type { FunctionDeclaration, LiveServerMessage } from '@google/genai';
 import express from 'express';
-import type { Request, Response, NextFunction } from 'express';
 import helmet from 'helmet';
 import fs from 'node:fs';
-import type { IncomingMessage } from 'node:http';
 import path from 'node:path';
-import type { Duplex } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import { WebSocket, WebSocketServer } from 'ws';
 
-type PixKeyType = 'cpf' | 'cnpj' | 'email' | 'phone' | 'evp';
-
-const VALID_PIX_KEY_TYPES = new Set<PixKeyType>([
-  'cpf',
-  'cnpj',
-  'email',
-  'phone',
-  'evp',
-]);
+const VALID_PIX_KEY_TYPES = new Set(['cpf', 'cnpj', 'email', 'phone', 'evp']);
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const distDir = path.resolve(__dirname, 'dist');
-const isProd = process.env.NODE_ENV === 'production';
-const isCloudRunEnv = Boolean(process.env.K_SERVICE);
+const indexHtmlPath = path.resolve(distDir, 'index.html');
 const port = Number(process.env.PORT) || 3000;
+const lifecycle = process.env.npm_lifecycle_event ?? '';
+const isCloudRunEnv = Boolean(process.env.K_SERVICE);
 
-// Shared server-side client for Interactions API (web search grounding)
+// Auto-detect production mode safely for both AI Studio (npm run dev) and Hostinger (npm start)
+const isProd =
+  process.env.NODE_ENV === 'production' ||
+  (process.env.NODE_ENV !== 'development' &&
+    lifecycle !== 'dev' &&
+    fs.existsSync(indexHtmlPath));
+
+// Shared server-side client for Interactions API (text chat & web search grounding)
 const ai = new GoogleGenAI({
   apiKey: process.env.GEMINI_API_KEY,
   httpOptions: {
@@ -55,7 +51,7 @@ const liveAi = new GoogleGenAI({
   },
 });
 
-const searchWebTool: FunctionDeclaration = {
+const searchWebTool = {
   name: 'searchWeb',
   description:
     'Pesquisa informações atualizadas na web pelo Google Search para responder qualquer pergunta que precise de dados recentes, notícias, clima, preços externos, comparações, dicas, fatos ou conhecimentos gerais.',
@@ -73,12 +69,12 @@ const searchWebTool: FunctionDeclaration = {
   },
 };
 
-const STORE_VOICE_SYSTEM_INSTRUCTION = `Você é a assistente inteligente de voz da loja CABIDE BOM. Fale exclusivamente em português do Brasil, com tom simpático, acolhedor, natural e objetivo — como em uma conversa fluida de voz.
+const STORE_SYSTEM_INSTRUCTION = `Você é a assistente inteligente da loja CABIDE BOM. Fale exclusivamente em português do Brasil, com tom simpático, acolhedor, natural e objetivo — como em uma conversa fluida de voz.
 
 Suas capacidades:
 - Você consegue responder QUALQUER pergunta do cliente: tanto dúvidas sobre os cabides da CABIDE BOM quanto assuntos gerais (moda, organização de guarda-roupa, cuidados com tecidos, medidas, notícias, clima, cálculos, curiosidades, tecnologia, receitas, viagens, ou qualquer outro tema).
-- Sempre que a pergunta envolver informações atuais, notícias, clima, preços de mercado, fatos que você não tenha certeza absoluta ou qualquer assunto que se beneficie de verificação, chame automaticamente a ferramenta searchWeb para pesquisar por conta própria na internet antes de responder.
-- Responda sempre em 1 a 3 frases curtas e naturais para ouvir em voz alta (sem listar URLs em voz alta; as fontes aparecem na tela automaticamente).
+- Sempre que a pergunta envolver informações atuais, notícias, clima, preços de mercado, fatos que você não tenha certeza absoluta ou qualquer assunto que se beneficie de verificação, pesquise na web antes de responder (no modo voz, chame automaticamente a ferramenta searchWeb).
+- Responda sempre em 1 a 3 frases curtas e naturais (sem listar URLs em voz alta; as fontes aparecem na tela automaticamente).
 
 Informações oficiais da CABIDE BOM (use exatamente estes dados para dúvidas sobre a loja):
 1. Cabide de Veludo Preto:
@@ -115,13 +111,8 @@ Informações oficiais da CABIDE BOM (use exatamente estes dados para dúvidas s
    - 30 dias de satisfação garantida (troca ou reembolso sem burocracia).
    - 90 dias contra defeitos de fabricação.`;
 
-interface WebSource {
-  url: string;
-  title?: string;
-}
-
-function sanitizeSafeWebUrl(raw: string | undefined): string {
-  const trimmed = (raw ?? '').trim();
+function sanitizeSafeWebUrl(raw) {
+  const trimmed = String(raw ?? '').trim();
   if (!trimmed) return '';
   try {
     const parsed = new URL(trimmed);
@@ -133,8 +124,8 @@ function sanitizeSafeWebUrl(raw: string | undefined): string {
   }
 }
 
-function sanitizeHttpsUrl(raw: string | undefined): string {
-  const trimmed = (raw ?? '').trim();
+function sanitizeHttpsUrl(raw) {
+  const trimmed = String(raw ?? '').trim();
   if (!trimmed) return '';
   try {
     const parsed = new URL(trimmed);
@@ -144,26 +135,10 @@ function sanitizeHttpsUrl(raw: string | undefined): string {
   }
 }
 
-async function runGroundedWebSearch(
-  query: string
-): Promise<{ result: string; sources: WebSource[] }> {
-  const cleanQuery = query.trim().slice(0, 300);
-  if (!cleanQuery) {
-    return { result: 'Consulta vazia.', sources: [] };
-  }
-
-  const interaction = await ai.interactions.create({
-    model: 'gemini-helium',
-    input: cleanQuery,
-    system_instruction:
-      'Pesquise na web e responda de forma direta, precisa e concisa em português do Brasil (máximo de 3 frases curtas com os fatos principais).',
-    tools: [{ type: 'google_search' }],
-    store: false,
-  });
-
-  const seen = new Set<string>();
-  const sources: WebSource[] = [];
-  for (const step of interaction.steps ?? []) {
+function extractUrlCitations(interaction) {
+  const seen = new Set();
+  const sources = [];
+  for (const step of interaction?.steps ?? []) {
     if (step.type === 'model_output') {
       for (const block of step.content ?? []) {
         if (block.type === 'text') {
@@ -183,23 +158,42 @@ async function runGroundedWebSearch(
       }
     }
   }
+  return sources.slice(0, 4);
+}
 
+async function runGroundedWebSearch(query) {
+  const cleanQuery = String(query ?? '').trim().slice(0, 300);
+  if (!cleanQuery) {
+    return { result: 'Consulta vazia.', sources: [] };
+  }
+
+  const interaction = await ai.interactions.create({
+    model: 'gemini-helium',
+    input: cleanQuery,
+    system_instruction:
+      'Pesquise na web e responda de forma direta, precisa e concisa em português do Brasil (máximo de 3 frases curtas com os fatos principais).',
+    tools: [{ type: 'google_search' }],
+    store: false,
+  });
+
+  const sources = extractUrlCitations(interaction);
   const answer =
     interaction.output_text?.trim() ||
     'Não encontrei informações confiáveis sobre esse assunto agora.';
-  return { result: answer, sources: sources.slice(0, 4) };
+  return { result: answer, sources };
 }
 
-function getAllowedOrigins(): Set<string> {
+function getAllowedOrigins() {
   const raw = process.env.ALLOWED_ORIGINS ?? '';
-  const list = raw
-    .split(',')
-    .map((o) => o.trim().replace(/\/+$/, ''))
-    .filter(Boolean);
-  return new Set(list);
+  return new Set(
+    raw
+      .split(',')
+      .map((o) => o.trim().replace(/\/+$/, ''))
+      .filter(Boolean)
+  );
 }
 
-function isAllowedWsOrigin(req: IncomingMessage, allowedOrigins: Set<string>): boolean {
+function isAllowedWsOrigin(req, allowedOrigins) {
   const origin = req.headers.origin;
   if (!origin) {
     // Real browsers always send Origin on WebSocket upgrades; block missing Origin in production
@@ -237,56 +231,59 @@ function isAllowedWsOrigin(req: IncomingMessage, allowedOrigins: Set<string>): b
 }
 
 function buildPublicStoreConfig() {
-  const rawType = (process.env.STORE_PIX_KEY_TYPE ?? '').trim().toLowerCase();
-  const pixKeyType: PixKeyType = VALID_PIX_KEY_TYPES.has(rawType as PixKeyType)
-    ? (rawType as PixKeyType)
-    : 'cnpj';
+  const rawType = String(process.env.STORE_PIX_KEY_TYPE ?? '')
+    .trim()
+    .toLowerCase();
+  const pixKeyType = VALID_PIX_KEY_TYPES.has(rawType) ? rawType : 'cnpj';
 
   return {
     pixKeyType,
-    pixKey: ((process.env.STORE_PIX_KEY ?? '').trim() || '66.336.797/0001-00').slice(0, 120),
-    merchantName: ((process.env.STORE_MERCHANT_NAME ?? '').trim() || 'CABIDE BOM').slice(0, 25),
-    merchantCity: ((process.env.STORE_MERCHANT_CITY ?? '').trim() || 'SAO PAULO').slice(0, 15),
-    whatsapp: (process.env.STORE_WHATSAPP ?? '').trim().slice(0, 25),
+    pixKey: (String(process.env.STORE_PIX_KEY ?? '').trim() || '66.336.797/0001-00').slice(0, 120),
+    merchantName: (String(process.env.STORE_MERCHANT_NAME ?? '').trim() || 'CABIDE BOM').slice(0, 25),
+    merchantCity: (String(process.env.STORE_MERCHANT_CITY ?? '').trim() || 'SAO PAULO').slice(0, 15),
+    whatsapp: String(process.env.STORE_WHATSAPP ?? '').trim().slice(0, 25),
     cardPaymentUrl: sanitizeHttpsUrl(process.env.STORE_CARD_PAYMENT_URL),
   };
 }
 
-// Simple in-memory rate limiter for /api/* (no extra dependencies)
-const RATE_WINDOW_MS = 60_000;
-const RATE_MAX_REQUESTS = 120;
-const rateBuckets = new Map<string, { count: number; resetAt: number }>();
-
-setInterval(() => {
-  const now = Date.now();
-  for (const [key, bucket] of rateBuckets.entries()) {
-    if (bucket.resetAt <= now) {
-      rateBuckets.delete(key);
+function createRateLimiter({ windowMs, max }) {
+  const buckets = new Map();
+  setInterval(() => {
+    const now = Date.now();
+    for (const [key, bucket] of buckets.entries()) {
+      if (bucket.resetAt <= now) {
+        buckets.delete(key);
+      }
     }
-  }
-}, RATE_WINDOW_MS).unref();
+  }, windowMs).unref();
 
-function apiRateLimiter(req: Request, res: Response, next: NextFunction): void {
-  const ip = req.ip || req.socket.remoteAddress || 'unknown';
-  const now = Date.now();
-  const existing = rateBuckets.get(ip);
+  return (req, res, next) => {
+    const ip = req.ip || req.socket.remoteAddress || 'unknown';
+    const now = Date.now();
+    const existing = buckets.get(ip);
 
-  if (!existing || existing.resetAt <= now) {
-    rateBuckets.set(ip, { count: 1, resetAt: now + RATE_WINDOW_MS });
+    if (!existing || existing.resetAt <= now) {
+      buckets.set(ip, { count: 1, resetAt: now + windowMs });
+      next();
+      return;
+    }
+
+    existing.count += 1;
+    if (existing.count > max) {
+      res.setHeader(
+        'Retry-After',
+        String(Math.ceil((existing.resetAt - now) / 1000))
+      );
+      res.status(429).json({
+        error: 'Muitas requisições. Tente novamente em instantes.',
+      });
+      return;
+    }
     next();
-    return;
-  }
-
-  existing.count += 1;
-  if (existing.count > RATE_MAX_REQUESTS) {
-    res.setHeader('Retry-After', String(Math.ceil((existing.resetAt - now) / 1000)));
-    res.status(429).json({ error: 'Muitas requisições. Tente novamente em instantes.' });
-    return;
-  }
-  next();
+  };
 }
 
-function getClientIp(req: IncomingMessage): string {
+function getClientIp(req) {
   const forwarded = req.headers['x-forwarded-for'];
   if (typeof forwarded === 'string' && forwarded.trim()) {
     return forwarded.split(',')[0].trim();
@@ -294,32 +291,34 @@ function getClientIp(req: IncomingMessage): string {
   return req.socket.remoteAddress || 'unknown';
 }
 
-function safeSendWs(ws: WebSocket, payload: Record<string, unknown>): void {
+function safeSendWs(ws, payload) {
   if (ws.readyState === WebSocket.OPEN) {
     ws.send(JSON.stringify(payload));
   }
 }
 
 const MAX_SESSIONS_PER_IP = 2;
-const MAX_VOICE_SESSION_MS = 5 * 60 * 1000; // 5 minutes per voice session
-const activeVoiceByIp = new Map<string, number>();
+const MAX_VOICE_SESSION_MS = 5 * 60 * 1000;
+const MAX_SEARCHES_PER_SESSION = 12;
+const MAX_TEXT_MESSAGES_PER_SESSION = 40;
+const activeVoiceByIp = new Map();
 
 async function startServer() {
   const app = express();
   const allowedOrigins = getAllowedOrigins();
+  const apiRateLimiter = createRateLimiter({ windowMs: 60_000, max: 120 });
+  const chatRateLimiter = createRateLimiter({ windowMs: 60_000, max: 20 });
 
   app.disable('x-powered-by');
   app.set('trust proxy', 1);
 
-  // Security headers compatible with standalone hosting and AI Studio iframe preview
+  // Security headers compatible with Hostinger production and AI Studio preview iframe
   app.use(
     helmet({
       frameguard: false,
       crossOriginEmbedderPolicy: false,
       crossOriginResourcePolicy: { policy: 'cross-origin' },
-      hsts: isProd
-        ? { maxAge: 15552000, includeSubDomains: true }
-        : false,
+      hsts: isProd ? { maxAge: 15552000, includeSubDomains: true } : false,
       contentSecurityPolicy: isProd
         ? {
             useDefaults: false,
@@ -366,7 +365,7 @@ async function startServer() {
       if (allowedOrigins.has(normalized)) {
         res.setHeader('Access-Control-Allow-Origin', normalized);
         res.setHeader('Vary', 'Origin');
-        res.setHeader('Access-Control-Allow-Methods', 'GET,OPTIONS');
+        res.setHeader('Access-Control-Allow-Methods', 'GET,POST,OPTIONS');
         res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
       } else if (req.method === 'OPTIONS') {
         res.status(403).end();
@@ -398,13 +397,58 @@ async function startServer() {
     res.json({ configured: Boolean(process.env.GEMINI_API_KEY?.trim()) });
   });
 
+  // Server-side text Q&A route powered by Gemini Interactions API + Google Search grounding
+  app.post('/api/chat', chatRateLimiter, async (req, res) => {
+    if (!process.env.GEMINI_API_KEY?.trim()) {
+      res.status(503).json({
+        error:
+          'O atendimento por IA não está ativado neste servidor. Configure GEMINI_API_KEY.',
+      });
+      return;
+    }
+
+    const rawMessage = req.body?.message;
+    const message = typeof rawMessage === 'string' ? rawMessage.trim() : '';
+    if (!message || message.length > 500) {
+      res.status(400).json({
+        error: 'Envie uma pergunta válida com até 500 caracteres.',
+      });
+      return;
+    }
+
+    try {
+      const interaction = await ai.interactions.create({
+        model: 'gemini-helium',
+        input: message,
+        system_instruction: STORE_SYSTEM_INSTRUCTION,
+        tools: [{ type: 'google_search' }],
+        store: false,
+      });
+
+      const sources = extractUrlCitations(interaction);
+      res.json({
+        reply:
+          interaction.output_text?.trim() ||
+          'Desculpe, não consegui gerar uma resposta agora.',
+        sources,
+      });
+    } catch (err) {
+      console.error('Gemini /api/chat error:', err?.message || err);
+      res.status(502).json({
+        error: 'Não foi possível consultar a IA agora. Tente novamente em instantes.',
+      });
+    }
+  });
+
   app.use('/api', (_req, res) => {
     res.status(404).json({ error: 'Rota não encontrada.' });
   });
 
   if (isProd) {
-    if (!fs.existsSync(distDir)) {
-      console.error('Pasta dist não encontrada. Execute "npm run build" antes de iniciar.');
+    if (!fs.existsSync(distDir) || !fs.existsSync(indexHtmlPath)) {
+      console.error(
+        'Pasta dist não encontrada. Execute "npm run build" antes de iniciar.'
+      );
       process.exit(1);
     }
 
@@ -421,18 +465,17 @@ async function startServer() {
       })
     );
 
-    const indexHtml = path.resolve(distDir, 'index.html');
     app.use((req, res, next) => {
       if (req.method !== 'GET' && req.method !== 'HEAD') {
         next();
         return;
       }
-      if (!indexHtml.startsWith(distDir + path.sep)) {
+      if (!indexHtmlPath.startsWith(distDir + path.sep)) {
         res.status(403).end();
         return;
       }
       res.setHeader('Cache-Control', 'no-cache');
-      res.sendFile(indexHtml);
+      res.sendFile(indexHtmlPath);
     });
   } else {
     const { createServer: createViteServer } = await import('vite');
@@ -443,12 +486,8 @@ async function startServer() {
     app.use(vite.middlewares);
   }
 
-  app.use((err: Error, _req: Request, res: Response, _next: NextFunction) => {
-    if (!isProd) {
-      console.error(err);
-    } else {
-      console.error(err.message);
-    }
+  app.use((err, _req, res, _next) => {
+    console.error(isProd ? err?.message : err);
     if (res.headersSent) return;
     res.status(500).json({ error: 'Erro interno do servidor.' });
   });
@@ -465,7 +504,7 @@ async function startServer() {
     maxPayload: 128 * 1024,
   });
 
-  server.on('upgrade', (req: IncomingMessage, socket: Duplex, head: Buffer) => {
+  server.on('upgrade', (req, socket, head) => {
     const reqUrl = new URL(req.url || '/', 'http://localhost');
     if (reqUrl.pathname !== '/live') {
       if (isProd) {
@@ -493,30 +532,14 @@ async function startServer() {
     });
   });
 
-  wss.on('connection', (clientWs: WebSocket, req: IncomingMessage) => {
+  wss.on('connection', (clientWs, req) => {
     const ip = getClientIp(req);
     activeVoiceByIp.set(ip, (activeVoiceByIp.get(ip) ?? 0) + 1);
 
     let closed = false;
     let searchCount = 0;
     let textCount = 0;
-    const MAX_SEARCHES_PER_SESSION = 12;
-    const MAX_TEXT_MESSAGES_PER_SESSION = 40;
-
-    let sessionRef: {
-      sendRealtimeInput: (input: {
-        audio?: { data: string; mimeType: string };
-        text?: string;
-      }) => void;
-      sendToolResponse: (params: {
-        functionResponses: Array<{
-          id?: string;
-          name?: string;
-          response: Record<string, unknown>;
-        }>;
-      }) => void;
-      close: () => void;
-    } | null = null;
+    let sessionRef = null;
 
     const cleanup = () => {
       if (closed) return;
@@ -539,7 +562,8 @@ async function startServer() {
     const maxTimer = setTimeout(() => {
       safeSendWs(clientWs, {
         type: 'error',
-        message: 'Tempo limite da conversa atingido. Toque no botão para iniciar novamente.',
+        message:
+          'Tempo limite da conversa atingido. Toque no botão para iniciar novamente.',
       });
       clientWs.close();
       cleanup();
@@ -572,13 +596,13 @@ async function startServer() {
           tools: [{ functionDeclarations: [searchWebTool] }],
           inputAudioTranscription: {},
           outputAudioTranscription: {},
-          systemInstruction: STORE_VOICE_SYSTEM_INSTRUCTION,
+          systemInstruction: STORE_SYSTEM_INSTRUCTION,
         },
         callbacks: {
           onopen: () => {
             safeSendWs(clientWs, { type: 'ready' });
           },
-          onmessage: (message: LiveServerMessage) => {
+          onmessage: (message) => {
             const content = message.serverContent;
             if (content) {
               if (content.inputTranscription?.text) {
@@ -659,7 +683,7 @@ async function startServer() {
                     });
                   });
                 })
-                .catch((err: unknown) => {
+                .catch((err) => {
                   console.error('Grounded web search failed:', err);
                   if (closed) return;
                   void sessionPromise.then((session) => {
@@ -713,7 +737,7 @@ async function startServer() {
         });
         return session;
       })
-      .catch((err: unknown) => {
+      .catch((err) => {
         console.error('Gemini Live connect failed:', err);
         safeSendWs(clientWs, {
           type: 'error',
@@ -727,15 +751,15 @@ async function startServer() {
 
     clientWs.on('message', (raw) => {
       if (closed) return;
-      let parsed: { audio?: unknown; text?: unknown };
+      let parsed;
       try {
-        parsed = JSON.parse(raw.toString()) as { audio?: unknown; text?: unknown };
+        parsed = JSON.parse(raw.toString());
       } catch {
         return;
       }
 
       if (
-        typeof parsed.audio === 'string' &&
+        typeof parsed?.audio === 'string' &&
         parsed.audio.length > 0 &&
         parsed.audio.length < 120_000
       ) {
@@ -746,11 +770,12 @@ async function startServer() {
             audio: { data: audioData, mimeType: 'audio/pcm;rate=16000' },
           });
         });
-      } else if (typeof parsed.text === 'string') {
+      } else if (typeof parsed?.text === 'string') {
         if (textCount >= MAX_TEXT_MESSAGES_PER_SESSION) {
           safeSendWs(clientWs, {
             type: 'error',
-            message: 'Limite de mensagens desta conversa atingido. Abra uma nova sessão.',
+            message:
+              'Limite de mensagens desta conversa atingido. Abra uma nova sessão.',
           });
           return;
         }
