@@ -327,10 +327,13 @@ const activeVoiceByIp = new Map();
 
 // Melhor Envio OAuth2 helpers (strictly server-side tokens + browser-bound single-use CSRF state)
 const MELHOR_ENVIO_CALLBACK_PATH = '/api/melhorenvio/callback';
+const MELHOR_ENVIO_START_PATH = '/api/melhorenvio/oauth-start';
 const MELHOR_ENVIO_STATE_COOKIE = 'melhorenvio_oauth_nonce';
 const MELHOR_ENVIO_SESSION_COOKIE = 'melhorenvio_session';
 const MELHOR_ENVIO_STATE_TTL_MS = 10 * 60 * 1000;
+const MELHOR_ENVIO_TICKET_TTL_MS = 5 * 60 * 1000;
 const MELHOR_ENVIO_MAX_STATES = 500;
+const MELHOR_ENVIO_MAX_TICKETS = 200;
 const MELHOR_ENVIO_MAX_SESSIONS = 100;
 const MELHOR_ENVIO_DEFAULT_REDIRECT_URI =
   'https://cabidebom.com.br/api/melhorenvio/callback';
@@ -339,6 +342,8 @@ const MELHOR_ENVIO_DEFAULT_SCOPES =
 
 const globalOAuthStore = globalThis;
 const mePendingStates = (globalOAuthStore.__melhorEnvioPendingStates ??=
+  new Map());
+const meStartTickets = (globalOAuthStore.__melhorEnvioStartTickets ??=
   new Map());
 const meSessions = (globalOAuthStore.__melhorEnvioSessions ??= new Map());
 
@@ -472,7 +477,128 @@ function extractMelhorEnvioError(payload, fallback) {
   return fallback;
 }
 
-async function callMelhorEnvioApi(session, apiPath, method = 'POST', body) {
+const MELHOR_ENVIO_TOKEN_KEY = 'melhorenvio_oauth_token_enc';
+
+function getMelhorEnvioEncryptionKey() {
+  const secret = String(process.env.MELHOR_ENVIO_CLIENT_SECRET ?? '').trim();
+  if (!secret) return null;
+  return crypto.createHash('sha256').update(`cabidebom-me:${secret}`).digest();
+}
+
+function encryptMeTokenPayload(payload) {
+  const key = getMelhorEnvioEncryptionKey();
+  if (!key) return null;
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+  const plaintext = Buffer.from(JSON.stringify(payload), 'utf8');
+  const encrypted = Buffer.concat([cipher.update(plaintext), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return {
+    v: 1,
+    iv: iv.toString('base64'),
+    tag: tag.toString('base64'),
+    data: encrypted.toString('base64'),
+  };
+}
+
+function decryptMeTokenPayload(blob) {
+  const key = getMelhorEnvioEncryptionKey();
+  if (!key || !blob || blob.v !== 1 || !blob.iv || !blob.tag || !blob.data) {
+    return null;
+  }
+  try {
+    const decipher = crypto.createDecipheriv(
+      'aes-256-gcm',
+      key,
+      Buffer.from(blob.iv, 'base64')
+    );
+    decipher.setAuthTag(Buffer.from(blob.tag, 'base64'));
+    const decrypted = Buffer.concat([
+      decipher.update(Buffer.from(blob.data, 'base64')),
+      decipher.final(),
+    ]);
+    const parsed = JSON.parse(decrypted.toString('utf8'));
+    if (!parsed || typeof parsed.accessToken !== 'string' || !parsed.accessToken) {
+      return null;
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+async function persistActiveMelhorEnvioSession(entry) {
+  try {
+    const enc = encryptMeTokenPayload({
+      accessToken: entry.accessToken,
+      refreshToken: entry.refreshToken || null,
+      tokenType: entry.tokenType || 'Bearer',
+      expiresAt: entry.expiresAt,
+      sandbox: Boolean(entry.sandbox),
+    });
+    if (enc) {
+      await db.setStoreSetting(MELHOR_ENVIO_TOKEN_KEY, enc);
+    }
+  } catch (err) {
+    console.error('Failed to persist encrypted Melhor Envio session:', err?.message || err);
+  }
+}
+
+async function refreshMelhorEnvioSession(session) {
+  const clientId = String(process.env.MELHOR_ENVIO_CLIENT_ID ?? '').trim();
+  const clientSecret = String(process.env.MELHOR_ENVIO_CLIENT_SECRET ?? '').trim();
+  if (!clientId || !clientSecret || !session?.refreshToken) return null;
+
+  const baseUrl = session.sandbox
+    ? 'https://sandbox.melhorenvio.com.br'
+    : 'https://www.melhorenvio.com.br';
+  try {
+    const resp = await fetch(`${baseUrl}/oauth/token`, {
+      method: 'POST',
+      headers: {
+        Accept: 'application/json',
+        'Content-Type': 'application/json',
+        'User-Agent': getMelhorEnvioUserAgent(),
+      },
+      body: JSON.stringify({
+        grant_type: 'refresh_token',
+        client_id: clientId,
+        client_secret: clientSecret,
+        refresh_token: session.refreshToken,
+      }),
+      signal: AbortSignal.timeout(12_000),
+    });
+    const tokenData = await resp.json().catch(() => null);
+    if (!resp.ok || typeof tokenData?.access_token !== 'string' || !tokenData.access_token) {
+      return null;
+    }
+    const expiresInSec = Number(tokenData.expires_in);
+    const ttlMs =
+      Number.isFinite(expiresInSec) && expiresInSec > 0
+        ? Math.min(expiresInSec, 365 * 24 * 60 * 60) * 1000
+        : 30 * 24 * 60 * 60 * 1000;
+    const updated = {
+      accessToken: tokenData.access_token,
+      refreshToken:
+        typeof tokenData.refresh_token === 'string'
+          ? tokenData.refresh_token
+          : session.refreshToken,
+      tokenType:
+        typeof tokenData.token_type === 'string' ? tokenData.token_type : 'Bearer',
+      expiresAt: Date.now() + ttlMs,
+      sandbox: Boolean(session.sandbox),
+    };
+    const sid = globalOAuthStore.__melhorEnvioActiveSessionId || crypto.randomBytes(32).toString('hex');
+    meSessions.set(sid, updated);
+    globalOAuthStore.__melhorEnvioActiveSessionId = sid;
+    await persistActiveMelhorEnvioSession(updated);
+    return updated;
+  } catch {
+    return null;
+  }
+}
+
+async function callMelhorEnvioApi(session, apiPath, method = 'POST', body, _retried = false) {
   const baseUrl = session.sandbox
     ? 'https://sandbox.melhorenvio.com.br'
     : 'https://www.melhorenvio.com.br';
@@ -487,6 +613,12 @@ async function callMelhorEnvioApi(session, apiPath, method = 'POST', body) {
     body: body !== undefined ? JSON.stringify(body) : undefined,
     signal: AbortSignal.timeout(15_000),
   });
+  if (resp.status === 401 && !_retried && session.refreshToken) {
+    const refreshed = await refreshMelhorEnvioSession(session);
+    if (refreshed) {
+      return callMelhorEnvioApi(refreshed, apiPath, method, body, true);
+    }
+  }
   const data = await resp.json().catch(() => null);
   return { ok: resp.ok, status: resp.status, data };
 }
@@ -550,6 +682,31 @@ function consumeMelhorEnvioOAuthState(incomingState, cookieNonce) {
   );
 }
 
+function createMelhorEnvioStartTicket() {
+  const now = Date.now();
+  for (const [key, entry] of meStartTickets.entries()) {
+    if (entry.expiresAt <= now) meStartTickets.delete(key);
+  }
+  while (meStartTickets.size >= MELHOR_ENVIO_MAX_TICKETS) {
+    const oldestKey = meStartTickets.keys().next().value;
+    if (!oldestKey) break;
+    meStartTickets.delete(oldestKey);
+  }
+  const ticket = crypto.randomBytes(32).toString('hex');
+  meStartTickets.set(ticket, { expiresAt: now + MELHOR_ENVIO_TICKET_TTL_MS });
+  return ticket;
+}
+
+function consumeMelhorEnvioStartTicket(ticket) {
+  if (typeof ticket !== 'string' || ticket.length < 32 || ticket.length > 128) {
+    return false;
+  }
+  const entry = meStartTickets.get(ticket);
+  if (!entry) return false;
+  meStartTickets.delete(ticket); // Single-use
+  return entry.expiresAt > Date.now();
+}
+
 function saveMelhorEnvioSession(sessionId, tokenPayload) {
   const now = Date.now();
   for (const [key, entry] of meSessions.entries()) {
@@ -579,6 +736,7 @@ function saveMelhorEnvioSession(sessionId, tokenPayload) {
     expiresAt: now + ttlMs,
     sandbox: isMelhorEnvioSandbox(),
   });
+  globalOAuthStore.__melhorEnvioActiveSessionId = sessionId;
 }
 
 function getMelhorEnvioSession(sessionId) {
@@ -587,9 +745,188 @@ function getMelhorEnvioSession(sessionId) {
   if (!entry) return null;
   if (entry.expiresAt <= Date.now()) {
     meSessions.delete(sessionId);
+    if (globalOAuthStore.__melhorEnvioActiveSessionId === sessionId) {
+      globalOAuthStore.__melhorEnvioActiveSessionId = null;
+    }
     return null;
   }
   return entry;
+}
+
+function getActiveMelhorEnvioSession(req) {
+  const cookies = parseCookies(req?.headers?.cookie);
+  const cookieSession = getMelhorEnvioSession(cookies[MELHOR_ENVIO_SESSION_COOKIE]);
+  if (cookieSession) return cookieSession;
+  const activeId = globalOAuthStore.__melhorEnvioActiveSessionId;
+  return activeId ? getMelhorEnvioSession(activeId) : null;
+}
+
+async function resolveActiveMelhorEnvioSession(req) {
+  const inMemory = getActiveMelhorEnvioSession(req);
+  if (inMemory) {
+    if (inMemory.sandbox === isMelhorEnvioSandbox()) return inMemory;
+  }
+  try {
+    const blob = await db.getStoreSetting(MELHOR_ENVIO_TOKEN_KEY);
+    const restored = decryptMeTokenPayload(blob);
+    if (!restored) return null;
+    if (Boolean(restored.sandbox) !== isMelhorEnvioSandbox()) return null;
+    if (restored.expiresAt <= Date.now()) {
+      const refreshed = await refreshMelhorEnvioSession(restored);
+      return refreshed;
+    }
+    const sid = globalOAuthStore.__melhorEnvioActiveSessionId || crypto.randomBytes(32).toString('hex');
+    meSessions.set(sid, restored);
+    globalOAuthStore.__melhorEnvioActiveSessionId = sid;
+    return restored;
+  } catch {
+    return null;
+  }
+}
+
+const MELHOR_ENVIO_SENDER_KEY = 'melhorenvio_sender';
+const VALID_BR_UFS = new Set([
+  'AC', 'AL', 'AP', 'AM', 'BA', 'CE', 'DF', 'ES', 'GO',
+  'MA', 'MT', 'MS', 'MG', 'PA', 'PB', 'PR', 'PE', 'PI',
+  'RJ', 'RN', 'RS', 'RO', 'RR', 'SC', 'SP', 'SE', 'TO',
+]);
+
+function validateSenderFields(raw) {
+  const name = sanitizeText(raw?.name, 80);
+  const phone = normalizePhoneDigits(raw?.phone);
+  const email = normalizeEmail(raw?.email);
+  const doc = normalizeDocumentDigits(raw?.document);
+  const address = sanitizeText(raw?.address, 120);
+  const number = sanitizeText(raw?.number, 20);
+  const complement = sanitizeText(raw?.complement, 60);
+  const district = sanitizeText(raw?.district, 80);
+  const city = sanitizeText(raw?.city, 80);
+  const stateAbbr = sanitizeText(raw?.stateAbbr, 2).toUpperCase();
+  const postalCode = normalizeCep(raw?.postalCode);
+
+  const missingFields = [];
+  if (!name) missingFields.push('nome/loja');
+  if (!doc) missingFields.push('CPF/CNPJ válido');
+  if (!email) missingFields.push('e-mail válido');
+  if (!phone) missingFields.push('telefone com DDD');
+  if (!postalCode) missingFields.push('CEP de 8 dígitos');
+  if (!address) missingFields.push('rua/avenida');
+  if (!number) missingFields.push('número');
+  if (!district) missingFields.push('bairro');
+  if (!city) missingFields.push('cidade');
+  if (!VALID_BR_UFS.has(stateAbbr)) missingFields.push('UF válida');
+
+  if (missingFields.length > 0) {
+    return { sender: null, missingFields };
+  }
+
+  return {
+    sender: {
+      name,
+      phone,
+      email,
+      document: doc,
+      address,
+      number,
+      complement,
+      district,
+      city,
+      stateAbbr,
+      postalCode,
+    },
+    missingFields: [],
+  };
+}
+
+function normalizeSenderForStorage(raw) {
+  return validateSenderFields(raw).sender;
+}
+
+function toMelhorEnvioParty(party) {
+  if (!party) return null;
+  const doc = normalizeDocumentDigits(party.document);
+  if (!doc) return null;
+  const isCnpj = doc.length === 14;
+  return {
+    name: sanitizeText(party.name, 80),
+    phone: normalizePhoneDigits(party.phone),
+    email: sanitizeText(party.email, 100),
+    document: isCnpj ? '' : doc,
+    company_document: isCnpj ? doc : '',
+    address: sanitizeText(party.address, 120),
+    number: sanitizeText(party.number, 20),
+    complement: sanitizeText(party.complement, 60),
+    district: sanitizeText(party.district, 80),
+    city: sanitizeText(party.city, 80),
+    state_abbr: sanitizeText(party.stateAbbr, 2).toUpperCase(),
+    postal_code: normalizeCep(party.postalCode),
+  };
+}
+
+function normalizeRecipientSnapshot(raw, fallbackCity = '') {
+  if (!raw || typeof raw !== 'object') return null;
+  const cityRaw = sanitizeText(raw.city || fallbackCity, 80);
+  let city = cityRaw;
+  let stateAbbr = sanitizeText(raw.stateAbbr, 2).toUpperCase();
+  if (!stateAbbr && cityRaw.includes('-')) {
+    const parts = cityRaw.split('-');
+    const maybeUf = parts[parts.length - 1].trim().toUpperCase();
+    if (VALID_BR_UFS.has(maybeUf)) {
+      stateAbbr = maybeUf;
+      city = parts.slice(0, -1).join('-').trim();
+    }
+  }
+  return {
+    name: sanitizeText(raw.name, 100),
+    phone: normalizePhoneDigits(raw.phone),
+    email: sanitizeText(raw.email, 120),
+    document: normalizeDocumentDigits(raw.document),
+    address: sanitizeText(raw.address, 140),
+    number: sanitizeText(raw.number, 20),
+    complement: sanitizeText(raw.complement, 60),
+    district: sanitizeText(raw.district, 80),
+    city,
+    stateAbbr: VALID_BR_UFS.has(stateAbbr) ? stateAbbr : '',
+    postalCode: normalizeCep(raw.postalCode),
+  };
+}
+
+function estimatePackageFromOrderItems(rawItems) {
+  const validItems = Array.isArray(rawItems) ? rawItems : [];
+  if (validItems.length === 0) {
+    return {
+      width: 28,
+      height: 12,
+      length: 44,
+      weight: 1.4,
+      insuranceValue: 89.9,
+      quantity: 1,
+    };
+  }
+  let totalUnits = 0;
+  let totalWeight = 0;
+  let totalValue = 0;
+  let hasWood = false;
+  for (const it of validItems) {
+    const productId = it?.productId === 'madeira' ? 'madeira' : 'veludo';
+    const kit = OFFICIAL_KIT_CATALOG[productId]?.[it?.kitId];
+    const qty = Number.isInteger(Number(it?.qty)) && Number(it.qty) > 0 ? Math.min(Number(it.qty), 50) : 1;
+    const units = kit?.units ?? (Number(it?.units) > 0 ? Number(it.units) : 20);
+    const price = kit?.price ?? (Number(it?.price) > 0 ? Number(it.price) : 89.9);
+    if (productId === 'madeira') hasWood = true;
+    totalUnits += units * qty;
+    totalWeight += (productId === 'madeira' ? 0.14 : 0.065) * units * qty;
+    totalValue += price * qty;
+  }
+  const boxes = Math.max(1, Math.min(20, Math.ceil(totalUnits / (hasWood ? 24 : 50))));
+  return {
+    width: hasWood ? 30 : 28,
+    height: Math.min(60, Math.max(10, Math.round(10 + boxes * 5))),
+    length: hasWood ? 46 : 44,
+    weight: Number(Math.max(0.3, Math.min(30, totalWeight + 0.15)).toFixed(2)),
+    insuranceValue: Number(Math.max(1, Math.min(50000, totalValue)).toFixed(2)),
+    quantity: 1,
+  };
 }
 
 function renderMelhorEnvioCallbackHtml(success, message, scriptNonce) {
@@ -799,6 +1136,7 @@ async function startServer() {
     helmet({
       frameguard: false,
       crossOriginEmbedderPolicy: false,
+      crossOriginOpenerPolicy: { policy: 'same-origin-allow-popups' },
       crossOriginResourcePolicy: { policy: 'cross-origin' },
       hsts: isProd ? { maxAge: 15552000, includeSubDomains: true } : false,
       contentSecurityPolicy: isProd
@@ -1965,6 +2303,32 @@ async function startServer() {
         createdAt: new Date().toISOString(),
       });
 
+      // Store private delivery recipient snapshot separately for admin label generation (never exposed publicly)
+      let recipientSnapshot = normalizeRecipientSnapshot(req.body?.recipient, city);
+      if (linkedCustomerId) {
+        const customer = await db.findCustomerById(linkedCustomerId);
+        const addrs = await db.listAddresses(linkedCustomerId);
+        const defaultAddr = addrs.find((a) => a.isDefault) || addrs[0] || null;
+        if (customer) {
+          recipientSnapshot = {
+            name: recipientSnapshot?.name || customer.fullName || firstName,
+            phone: recipientSnapshot?.phone || normalizePhoneDigits(customer.phoneRaw || customer.phone),
+            email: recipientSnapshot?.email || customer.email || '',
+            document: recipientSnapshot?.document || normalizeDocumentDigits(customer.cpf),
+            address: recipientSnapshot?.address || defaultAddr?.street || '',
+            number: recipientSnapshot?.number || defaultAddr?.number || '',
+            complement: recipientSnapshot?.complement || defaultAddr?.complement || '',
+            district: recipientSnapshot?.district || defaultAddr?.district || '',
+            city: recipientSnapshot?.city || defaultAddr?.city || city,
+            stateAbbr: recipientSnapshot?.stateAbbr || defaultAddr?.state || '',
+            postalCode: recipientSnapshot?.postalCode || normalizeCep(defaultAddr?.cep),
+          };
+        }
+      }
+      if (recipientSnapshot && (recipientSnapshot.name || recipientSnapshot.postalCode || recipientSnapshot.address)) {
+        await db.saveOrderShippingDetails(code, recipientSnapshot);
+      }
+
       res.status(201).json({ order: await buildOrderSummaryAsync(created) });
     } catch (err) {
       if (err?.code === 'ER_DUP_ENTRY') {
@@ -2121,35 +2485,212 @@ async function startServer() {
   // Melhor Envio OAuth2 routes (credentials & tokens strictly server-side)
   const meCookieBase = {
     httpOnly: true,
-    secure: true,
-    sameSite: 'none',
+    secure: isProd,
+    sameSite: useCrossSiteCookie ? 'none' : 'lax',
     path: '/',
+    ...(useCrossSiteCookie ? { partitioned: true } : {}),
   };
+  // First-party cookie set on top-level popup navigation (/api/melhorenvio/oauth-start)
   const meStateCookieBase = {
     httpOnly: true,
-    secure: true,
-    sameSite: 'none',
+    secure: isProd,
+    sameSite: 'lax',
     path: MELHOR_ENVIO_CALLBACK_PATH,
   };
 
-  app.get('/api/melhorenvio/status', (req, res) => {
+  const MELHOR_ENVIO_SHIPMENTS_KEY = 'melhorenvio_shipments';
+  const MAX_SHIPMENT_HISTORY = 200;
+
+  async function readShipmentHistory() {
+    try {
+      const raw = await db.getStoreSetting(MELHOR_ENVIO_SHIPMENTS_KEY);
+      return Array.isArray(raw?.items) ? raw.items : [];
+    } catch {
+      return [];
+    }
+  }
+
+  async function upsertShipmentRecord(recordId, patch) {
+    try {
+      const now = new Date().toISOString();
+      const items = await readShipmentHistory();
+      const idx = items.findIndex((item) => item?.id === recordId);
+      if (idx >= 0) {
+        items[idx] = { ...items[idx], ...patch, id: recordId, updatedAt: now };
+      } else {
+        items.unshift({
+          id: recordId,
+          orderCode: '',
+          protocol: '',
+          service: null,
+          status: 'cart',
+          price: null,
+          printUrl: null,
+          ...patch,
+          createdAt: now,
+          updatedAt: now,
+        });
+      }
+      const trimmed = items.slice(0, MAX_SHIPMENT_HISTORY);
+      await db.setStoreSetting(MELHOR_ENVIO_SHIPMENTS_KEY, { items: trimmed });
+      return trimmed.find((item) => item?.id === recordId) || null;
+    } catch (err) {
+      console.error('Failed to persist shipment history:', err?.message || err);
+      return null;
+    }
+  }
+
+  // Public status: strictly returns availability boolean (zero internal flags, sender data, origin CEP, or tokens)
+  app.get('/api/melhorenvio/status', async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
-    const cookies = parseCookies(req.headers.cookie);
-    const session = getMelhorEnvioSession(cookies[MELHOR_ENVIO_SESSION_COOKIE]);
+    const session = await resolveActiveMelhorEnvioSession(req);
     const configured = Boolean(
       process.env.MELHOR_ENVIO_CLIENT_ID?.trim() &&
         process.env.MELHOR_ENVIO_CLIENT_SECRET?.trim()
     );
+    let originConfigured = false;
+    try {
+      const sender = await db.getStoreSetting(MELHOR_ENVIO_SENDER_KEY);
+      originConfigured = Boolean(normalizeCep(sender?.postalCode));
+    } catch {
+      originConfigured = false;
+    }
     res.json({
-      configured,
-      connected: Boolean(session),
-      sandbox: isMelhorEnvioSandbox(),
-      redirectUri: getMelhorEnvioRedirectUri(),
-      expiresAt: session ? new Date(session.expiresAt).toISOString() : null,
+      available: Boolean(configured && session && originConfigured),
     });
   });
 
-  app.get('/api/melhorenvio/auth-url', (_req, res) => {
+  // Admin-only Melhor Envio status, sender settings, and real orders for label generation
+  app.get('/api/admin/melhorenvio/status', requireAdmin, async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const session = await resolveActiveMelhorEnvioSession(req);
+    const configured = Boolean(
+      process.env.MELHOR_ENVIO_CLIENT_ID?.trim() &&
+        process.env.MELHOR_ENVIO_CLIENT_SECRET?.trim()
+    );
+    try {
+      const sender = await db.getStoreSetting(MELHOR_ENVIO_SENDER_KEY);
+      res.json({
+        configured,
+        connected: Boolean(session),
+        sandbox: isMelhorEnvioSandbox(),
+        redirectUri: getMelhorEnvioRedirectUri(),
+        expiresAt: session ? new Date(session.expiresAt).toISOString() : null,
+        originConfigured: Boolean(normalizeCep(sender?.postalCode)),
+        sender: sender || null,
+      });
+    } catch (err) {
+      console.error('Admin Melhor Envio status error:', err?.message || err);
+      res.status(500).json({ error: 'Não foi possível carregar o status do Melhor Envio.' });
+    }
+  });
+
+  app.get('/api/admin/melhorenvio/sender', requireAdmin, async (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    try {
+      const sender = await db.getStoreSetting(MELHOR_ENVIO_SENDER_KEY);
+      res.json({ sender: sender || null });
+    } catch (err) {
+      console.error('Admin get sender error:', err?.message || err);
+      res.status(500).json({ error: 'Erro ao carregar dados do remetente.' });
+    }
+  });
+
+  app.put('/api/admin/melhorenvio/sender', requireAdmin, writeRateLimiter, async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const { sender, missingFields } = validateSenderFields(req.body);
+    if (!sender) {
+      res.status(400).json({
+        error: `Verifique os seguintes campos do remetente: ${missingFields.join(', ')}.`,
+        missingFields,
+      });
+      return;
+    }
+    try {
+      await db.setStoreSetting(MELHOR_ENVIO_SENDER_KEY, {
+        ...sender,
+        updatedAt: new Date().toISOString(),
+      });
+      auditAdminAction('update_melhorenvio_sender', req, `cep=${sender.postalCode}`);
+      res.json({ ok: true, sender });
+    } catch (err) {
+      console.error('Admin save sender error:', err?.message || err);
+      res.status(500).json({ error: 'Não foi possível salvar os dados do remetente.' });
+    }
+  });
+
+  app.get('/api/admin/orders', requireAdmin, async (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    try {
+      const allOrders = await db.listAllOrders();
+      const recent = allOrders.slice(0, 100);
+      const shippingMap = await db.listOrderShippingDetailsByCodes(
+        recent.map((o) => o.code)
+      );
+      const customerIds = Array.from(
+        new Set(recent.map((o) => o.customerId).filter(Boolean))
+      );
+      const customerMap = new Map();
+      const addrMap =
+        customerIds.length > 0
+          ? await db.listAddressesByCustomerIds(customerIds)
+          : new Map();
+      for (const cid of customerIds) {
+        const c = await db.findCustomerById(cid);
+        if (c) customerMap.set(cid, c);
+      }
+
+      const orders = recent.map((ord) => {
+        const savedRecipient = shippingMap.get(ord.code) || null;
+        const customer = ord.customerId ? customerMap.get(ord.customerId) : null;
+        const custAddrs = ord.customerId ? addrMap.get(ord.customerId) || [] : [];
+        const defAddr = custAddrs.find((a) => a.isDefault) || custAddrs[0] || null;
+        const fallbackCity = normalizeRecipientSnapshot({}, ord.city);
+        const recipient = {
+          name: savedRecipient?.name || customer?.fullName || ord.firstName || '',
+          phone:
+            savedRecipient?.phone ||
+            normalizePhoneDigits(customer?.phoneRaw || customer?.phone || ''),
+          email: savedRecipient?.email || customer?.email || '',
+          document:
+            savedRecipient?.document ||
+            normalizeDocumentDigits(customer?.cpf || ''),
+          address: savedRecipient?.address || defAddr?.street || '',
+          number: savedRecipient?.number || defAddr?.number || '',
+          complement: savedRecipient?.complement || defAddr?.complement || '',
+          district: savedRecipient?.district || defAddr?.district || '',
+          city: savedRecipient?.city || defAddr?.city || fallbackCity?.city || '',
+          stateAbbr:
+            savedRecipient?.stateAbbr ||
+            defAddr?.state ||
+            fallbackCity?.stateAbbr ||
+            '',
+          postalCode:
+            savedRecipient?.postalCode || normalizeCep(defAddr?.cep || ''),
+        };
+
+        return {
+          code: ord.code,
+          firstName: ord.firstName,
+          city: ord.city,
+          items: ord.items,
+          total: ord.total,
+          status: ord.status || 'awaiting_payment',
+          deliveryStatus: ord.deliveryStatus || 'pending',
+          createdAt: ord.createdAt,
+          recipient,
+          packageEstimate: estimatePackageFromOrderItems(ord.items),
+        };
+      });
+
+      res.json({ orders });
+    } catch (err) {
+      console.error('Admin list orders error:', err?.message || err);
+      res.status(500).json({ error: 'Não foi possível carregar os pedidos.' });
+    }
+  });
+
+  app.get('/api/melhorenvio/auth-url', requireAdmin, (_req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     const clientId = String(process.env.MELHOR_ENVIO_CLIENT_ID ?? '').trim();
     if (!clientId) {
@@ -2157,6 +2698,52 @@ async function startServer() {
         error:
           'MELHOR_ENVIO_CLIENT_ID não está configurado nas variáveis de ambiente do servidor.',
       });
+      return;
+    }
+
+    const ticket = createMelhorEnvioStartTicket();
+    res.json({
+      url: `${MELHOR_ENVIO_START_PATH}?ticket=${encodeURIComponent(ticket)}`,
+      redirectUri: getMelhorEnvioRedirectUri(),
+      sandbox: isMelhorEnvioSandbox(),
+    });
+  });
+
+  // First-party top-level redirect endpoint: sets CSRF state cookie in popup context
+  // so Chrome never drops it across iframe -> popup -> OAuth callback
+  app.get(MELHOR_ENVIO_START_PATH, (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('Referrer-Policy', 'no-referrer');
+    const scriptNonce = crypto.randomBytes(16).toString('base64');
+    const ticket =
+      typeof req.query.ticket === 'string' ? req.query.ticket.trim() : '';
+
+    if (!consumeMelhorEnvioStartTicket(ticket)) {
+      res
+        .status(400)
+        .type('html')
+        .send(
+          renderMelhorEnvioCallbackHtml(
+            false,
+            'Link de autorização inválido ou expirado. Clique novamente em "Conectar conta" no Painel Admin.',
+            scriptNonce
+          )
+        );
+      return;
+    }
+
+    const clientId = String(process.env.MELHOR_ENVIO_CLIENT_ID ?? '').trim();
+    if (!clientId) {
+      res
+        .status(500)
+        .type('html')
+        .send(
+          renderMelhorEnvioCallbackHtml(
+            false,
+            'MELHOR_ENVIO_CLIENT_ID não está configurado nas variáveis de ambiente do servidor.',
+            scriptNonce
+          )
+        );
       return;
     }
 
@@ -2178,9 +2765,10 @@ async function startServer() {
       state,
     });
 
-    res.json({
-      url: `${getMelhorEnvioBaseUrl()}/oauth/authorize?${params.toString()}`,
-    });
+    res.redirect(
+      302,
+      `${getMelhorEnvioBaseUrl()}/oauth/authorize?${params.toString()}`
+    );
   });
 
   app.get(
@@ -2309,6 +2897,10 @@ async function startServer() {
 
         const sessionId = crypto.randomBytes(32).toString('hex');
         saveMelhorEnvioSession(sessionId, tokenData);
+        const savedEntry = getMelhorEnvioSession(sessionId);
+        if (savedEntry) {
+          await persistActiveMelhorEnvioSession(savedEntry);
+        }
         res.cookie(MELHOR_ENVIO_SESSION_COOKIE, sessionId, {
           ...meCookieBase,
           maxAge: 30 * 24 * 60 * 60 * 1000,
@@ -2344,34 +2936,83 @@ async function startServer() {
     }
   );
 
+  // Public shipping quote: uses ONLY admin-saved origin CEP + active store Melhor Envio session
   app.post('/api/melhorenvio/calculate', writeRateLimiter, async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     if (!isAllowedMutationOrigin(req, allowedOrigins)) {
       res.status(403).json({ error: 'Origem não autorizada.' });
       return;
     }
-    const cookies = parseCookies(req.headers.cookie);
-    const session = getMelhorEnvioSession(cookies[MELHOR_ENVIO_SESSION_COOKIE]);
-    if (!session) {
-      res.status(401).json({
-        error: 'Conecte sua conta do Melhor Envio primeiro para cotar o frete.',
-      });
+
+    const configured = Boolean(
+      process.env.MELHOR_ENVIO_CLIENT_ID?.trim() &&
+        process.env.MELHOR_ENVIO_CLIENT_SECRET?.trim()
+    );
+    const session = await resolveActiveMelhorEnvioSession(req);
+
+    let sender = null;
+    try {
+      sender = await db.getStoreSetting(MELHOR_ENVIO_SENDER_KEY);
+    } catch (err) {
+      console.error('Failed to read sender origin CEP:', err?.message || err);
+    }
+    const fromCep = normalizeCep(sender?.postalCode);
+
+    const callerSession = await resolveSession(req);
+    const isAdminCaller = callerSession?.role === 'admin';
+
+    const missing = [];
+    if (!configured) missing.push('credentials');
+    if (!session) missing.push('oauth');
+    if (!fromCep) missing.push('origin');
+
+    if (missing.length > 0) {
+      if (isAdminCaller) {
+        const reasons = [];
+        if (!configured) {
+          reasons.push('credenciais do Melhor Envio não configuradas no servidor');
+        } else if (!session) {
+          reasons.push('conta do Melhor Envio não conectada no Painel Admin');
+        }
+        if (!fromCep) {
+          reasons.push('CEP de origem não cadastrado no Painel Admin');
+        }
+        res.status(!session || !configured ? 503 : 400).json({
+          error: `Cotação automática indisponível (${reasons.join(' e ')}). O frete grátis continua garantido para seu pedido.`,
+          missing,
+        });
+      } else {
+        res.status(503).json({
+          error:
+            'A consulta automática de prazo por transportadora está indisponível no momento. O frete grátis (R$ 0,00) continua garantido para seu pedido.',
+        });
+      }
       return;
     }
 
-    const fromCep = normalizeCep(req.body?.fromPostalCode);
     const toCep = normalizeCep(req.body?.toPostalCode);
-    const width = Number(req.body?.width);
-    const height = Number(req.body?.height);
-    const length = Number(req.body?.length);
-    const weight = Number(req.body?.weight);
-    const insuranceValue = Number(req.body?.insuranceValue ?? 89.9);
-    const quantity = Number(req.body?.quantity ?? 1);
-
-    if (!fromCep || !toCep) {
-      res.status(400).json({ error: 'Informe CEPs de origem e destino válidos (8 dígitos).' });
+    if (!toCep) {
+      res.status(400).json({ error: 'Informe um CEP de destino válido (8 dígitos).' });
       return;
     }
+
+    let pkg;
+    if (isAdminCaller && req.body?.width !== undefined && req.body?.weight !== undefined) {
+      pkg = {
+        width: Number(req.body.width),
+        height: Number(req.body.height),
+        length: Number(req.body.length),
+        weight: Number(req.body.weight),
+        insuranceValue: Number(req.body.insuranceValue ?? 89.9),
+        quantity: Number(req.body.quantity ?? 1),
+      };
+    } else if (Array.isArray(req.body?.items) && req.body.items.length > 0) {
+      pkg = estimatePackageFromOrderItems(req.body.items.slice(0, 20));
+    } else {
+      pkg = estimatePackageFromOrderItems([]);
+    }
+
+    const { width, height, length, weight, insuranceValue, quantity } = pkg;
     if (
       !Number.isFinite(width) || width < 1 || width > 200 ||
       !Number.isFinite(height) || height < 1 || height > 200 ||
@@ -2425,7 +3066,11 @@ async function startServer() {
         error: typeof q?.error === 'string' ? sanitizeText(q.error, 140) : null,
       }));
 
-      res.json({ sandbox: session.sandbox, quotes });
+      if (isAdminCaller) {
+        res.json({ sandbox: session.sandbox, quotes });
+      } else {
+        res.json({ quotes });
+      }
     } catch (err) {
       console.error('Melhor Envio calculate error:', err?.message || 'failed');
       res.status(500).json({
@@ -2434,17 +3079,13 @@ async function startServer() {
     }
   });
 
-  app.post('/api/melhorenvio/cart', writeRateLimiter, async (req, res) => {
+  // Admin-only label creation: ALWAYS uses server-stored sender + real order data
+  app.post('/api/melhorenvio/cart', requireAdmin, writeRateLimiter, async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
-    if (!isAllowedMutationOrigin(req, allowedOrigins)) {
-      res.status(403).json({ error: 'Origem não autorizada.' });
-      return;
-    }
-    const cookies = parseCookies(req.headers.cookie);
-    const session = getMelhorEnvioSession(cookies[MELHOR_ENVIO_SESSION_COOKIE]);
+    const session = await resolveActiveMelhorEnvioSession(req);
     if (!session) {
       res.status(401).json({
-        error: 'Conecte sua conta do Melhor Envio primeiro.',
+        error: 'Conecte sua conta do Melhor Envio no Painel Administrativo primeiro.',
       });
       return;
     }
@@ -2455,79 +3096,107 @@ async function startServer() {
       return;
     }
 
-    const parseParty = (raw) => {
-      const name = sanitizeText(raw?.name, 80);
-      const phone = normalizePhoneDigits(raw?.phone);
-      const email = sanitizeText(raw?.email, 100);
-      const doc = normalizeDocumentDigits(raw?.document);
-      const address = sanitizeText(raw?.address, 120);
-      const number = sanitizeText(raw?.number, 20);
-      const complement = sanitizeText(raw?.complement, 60);
-      const district = sanitizeText(raw?.district, 80);
-      const city = sanitizeText(raw?.city, 80);
-      const stateAbbr = sanitizeText(raw?.stateAbbr, 2).toUpperCase();
-      const postalCode = normalizeCep(raw?.postalCode);
-      if (!name || !phone || !email || !doc || !address || !number || !district || !city || stateAbbr.length !== 2 || !postalCode) {
-        return null;
-      }
-      const isCnpj = doc.length === 14;
-      return {
-        name,
-        phone,
-        email,
-        document: isCnpj ? '' : doc,
-        company_document: isCnpj ? doc : '',
-        address,
-        number,
-        complement,
-        district,
-        city,
-        state_abbr: stateAbbr,
-        postal_code: postalCode,
-      };
-    };
-
-    const from = parseParty(req.body?.from);
-    const to = parseParty(req.body?.to);
-    if (!from || !to) {
+    let storedSender = null;
+    try {
+      storedSender = await db.getStoreSetting(MELHOR_ENVIO_SENDER_KEY);
+    } catch (err) {
+      console.error('Failed to read saved sender:', err?.message || err);
+    }
+    const fromParty = normalizeSenderForStorage(storedSender);
+    const from = toMelhorEnvioParty(fromParty);
+    if (!from) {
       res.status(400).json({
-        error: 'Preencha todos os campos obrigatórios de remetente e destinatário (incluindo CPF/CNPJ, telefone, e-mail, endereço, UF e CEP).',
+        error:
+          'Cadastre e salve os dados completos do remetente no Painel Administrativo antes de gerar etiquetas.',
       });
       return;
     }
 
-    const width = Number(req.body?.volume?.width);
-    const height = Number(req.body?.volume?.height);
-    const length = Number(req.body?.volume?.length);
-    const weight = Number(req.body?.volume?.weight);
-    const productName = sanitizeText(req.body?.product?.name, 80) || 'Kit Cabides CABIDE BOM';
-    const productQty = Number(req.body?.product?.quantity ?? 1);
-    const unitValue = Number(req.body?.product?.unitaryValue ?? 89.9);
+    const orderCode = normalizeOrderCode(req.body?.orderCode);
+    if (!orderCode) {
+      res.status(400).json({
+        error: 'Selecione um pedido real válido para gerar a etiqueta.',
+      });
+      return;
+    }
+
+    let order = null;
+    let savedRecipient = null;
+    try {
+      order = await db.findOrderByCode(orderCode);
+      if (!order) {
+        res.status(404).json({ error: 'Pedido não encontrado.' });
+        return;
+      }
+      savedRecipient = await db.getOrderShippingDetails(orderCode);
+    } catch (err) {
+      console.error('Failed to load order for label:', err?.message || err);
+      res.status(500).json({ error: 'Não foi possível carregar os dados do pedido.' });
+      return;
+    }
+
+    const mergedToInput = {
+      name: req.body?.to?.name ?? savedRecipient?.name ?? order.firstName,
+      phone: req.body?.to?.phone ?? savedRecipient?.phone ?? '',
+      email: req.body?.to?.email ?? savedRecipient?.email ?? '',
+      document: req.body?.to?.document ?? savedRecipient?.document ?? '',
+      address: req.body?.to?.address ?? savedRecipient?.address ?? '',
+      number: req.body?.to?.number ?? savedRecipient?.number ?? '',
+      complement: req.body?.to?.complement ?? savedRecipient?.complement ?? '',
+      district: req.body?.to?.district ?? savedRecipient?.district ?? '',
+      city: req.body?.to?.city ?? savedRecipient?.city ?? '',
+      stateAbbr: req.body?.to?.stateAbbr ?? savedRecipient?.stateAbbr ?? '',
+      postalCode: req.body?.to?.postalCode ?? savedRecipient?.postalCode ?? '',
+    };
+    const toNormalized = normalizeSenderForStorage(mergedToInput);
+    const to = toMelhorEnvioParty(toNormalized);
+    if (!to) {
+      res.status(400).json({
+        error:
+          'Complete os dados obrigatórios do destinatário do pedido (nome, CPF/CNPJ válido, e-mail, telefone com DDD, endereço, número, bairro, cidade, UF e CEP).',
+      });
+      return;
+    }
+
+    const orderPkg = estimatePackageFromOrderItems(order.items);
+    const width = Number(req.body?.volume?.width ?? orderPkg.width);
+    const height = Number(req.body?.volume?.height ?? orderPkg.height);
+    const length = Number(req.body?.volume?.length ?? orderPkg.length);
+    const weight = Number(req.body?.volume?.weight ?? orderPkg.weight);
+    const products = Array.isArray(order.items) && order.items.length > 0
+      ? order.items.map((it) => ({
+          name: sanitizeText(`${it.productName} (${it.label})`, 80),
+          quantity: Number.isInteger(Number(it.qty)) && Number(it.qty) > 0 ? Number(it.qty) : 1,
+          unitary_value: Number((Number(it.price) || 89.9).toFixed(2)),
+        }))
+      : [
+          {
+            name: 'Pedido CABIDE BOM',
+            quantity: 1,
+            unitary_value: Number((Number(order.total) || 89.9).toFixed(2)),
+          },
+        ];
 
     if (
       !Number.isFinite(width) || width < 1 || width > 200 ||
       !Number.isFinite(height) || height < 1 || height > 200 ||
       !Number.isFinite(length) || length < 1 || length > 200 ||
-      !Number.isFinite(weight) || weight < 0.05 || weight > 100 ||
-      !Number.isInteger(productQty) || productQty < 1 || productQty > 50 ||
-      !Number.isFinite(unitValue) || unitValue < 1 || unitValue > 50000
+      !Number.isFinite(weight) || weight < 0.05 || weight > 100
     ) {
-      res.status(400).json({ error: 'Dados do produto ou volume inválidos.' });
+      res.status(400).json({ error: 'Dados do volume inválidos.' });
       return;
     }
 
-    const insuranceValue = Number((productQty * unitValue).toFixed(2));
+    const insuranceValue = Number(
+      products
+        .reduce((sum, p) => sum + p.quantity * p.unitary_value, 0)
+        .toFixed(2)
+    );
     const payload = {
       service,
       from,
       to,
-      products: [
-        {
-          name: productName,
-          quantity: productQty,
-          unitary_value: Number(unitValue.toFixed(2)),
-        },
-      ],
+      products,
       volumes: [
         {
           height,
@@ -2537,7 +3206,7 @@ async function startServer() {
         },
       ],
       options: {
-        insurance_value: insuranceValue,
+        insurance_value: Math.max(1, insuranceValue),
         receipt: false,
         own_hand: false,
         collect: false,
@@ -2563,11 +3232,22 @@ async function startServer() {
         return;
       }
 
+      const createdId = String(result.data.id);
+      const protocol = sanitizeText(result.data.protocol, 60);
+      const status = sanitizeText(result.data.status, 40) || 'cart';
+      await upsertShipmentRecord(createdId, {
+        orderCode,
+        protocol,
+        service,
+        status,
+        price: result.data.price ?? null,
+      });
+      auditAdminAction('melhorenvio_cart_created', req, `order=${orderCode}`);
       res.status(201).json({
         order: {
-          id: String(result.data.id),
-          protocol: sanitizeText(result.data.protocol, 60),
-          status: sanitizeText(result.data.status, 40),
+          id: createdId,
+          protocol,
+          status,
           price: result.data.price ?? null,
         },
       });
@@ -2579,14 +3259,9 @@ async function startServer() {
     }
   });
 
-  app.post('/api/melhorenvio/checkout', writeRateLimiter, async (req, res) => {
+  app.post('/api/melhorenvio/checkout', requireAdmin, writeRateLimiter, async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
-    if (!isAllowedMutationOrigin(req, allowedOrigins)) {
-      res.status(403).json({ error: 'Origem não autorizada.' });
-      return;
-    }
-    const cookies = parseCookies(req.headers.cookie);
-    const session = getMelhorEnvioSession(cookies[MELHOR_ENVIO_SESSION_COOKIE]);
+    const session = await resolveActiveMelhorEnvioSession(req);
     if (!session) {
       res.status(401).json({ error: 'Conecte sua conta do Melhor Envio primeiro.' });
       return;
@@ -2612,10 +3287,13 @@ async function startServer() {
         });
         return;
       }
+      const checkoutStatus = sanitizeText(result.data?.purchase?.status, 40) || 'paid';
+      await upsertShipmentRecord(orderId, { status: checkoutStatus });
+      auditAdminAction('melhorenvio_checkout', req, `shipment=${orderId}`);
       res.json({
         ok: true,
         orderId,
-        status: sanitizeText(result.data?.purchase?.status, 40) || 'paid',
+        status: checkoutStatus,
       });
     } catch (err) {
       console.error('Melhor Envio checkout error:', err?.message || 'failed');
@@ -2623,14 +3301,9 @@ async function startServer() {
     }
   });
 
-  app.post('/api/melhorenvio/generate', writeRateLimiter, async (req, res) => {
+  app.post('/api/melhorenvio/generate', requireAdmin, writeRateLimiter, async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
-    if (!isAllowedMutationOrigin(req, allowedOrigins)) {
-      res.status(403).json({ error: 'Origem não autorizada.' });
-      return;
-    }
-    const cookies = parseCookies(req.headers.cookie);
-    const session = getMelhorEnvioSession(cookies[MELHOR_ENVIO_SESSION_COOKIE]);
+    const session = await resolveActiveMelhorEnvioSession(req);
     if (!session) {
       res.status(401).json({ error: 'Conecte sua conta do Melhor Envio primeiro.' });
       return;
@@ -2659,13 +3332,14 @@ async function startServer() {
       const orderInfo = result.data?.[orderId] ?? null;
       if (orderInfo && orderInfo.status === false) {
         res.status(400).json({
-          error: sanitizeText(
-            orderInfo.message,
-            'Não foi possível gerar esta etiqueta agora (aguarde a aprovação do pagamento no Sandbox).'
-          ),
+          error:
+            sanitizeText(orderInfo.message, 200) ||
+            'Não foi possível gerar esta etiqueta agora (aguarde a aprovação do pagamento no Sandbox).',
         });
         return;
       }
+      await upsertShipmentRecord(orderId, { status: 'generated' });
+      auditAdminAction('melhorenvio_generate', req, `shipment=${orderId}`);
       res.json({
         ok: true,
         orderId,
@@ -2677,14 +3351,9 @@ async function startServer() {
     }
   });
 
-  app.post('/api/melhorenvio/print', writeRateLimiter, async (req, res) => {
+  app.post('/api/melhorenvio/print', requireAdmin, writeRateLimiter, async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
-    if (!isAllowedMutationOrigin(req, allowedOrigins)) {
-      res.status(403).json({ error: 'Origem não autorizada.' });
-      return;
-    }
-    const cookies = parseCookies(req.headers.cookie);
-    const session = getMelhorEnvioSession(cookies[MELHOR_ENVIO_SESSION_COOKIE]);
+    const session = await resolveActiveMelhorEnvioSession(req);
     if (!session) {
       res.status(401).json({ error: 'Conecte sua conta do Melhor Envio primeiro.' });
       return;
@@ -2711,6 +3380,8 @@ async function startServer() {
         });
         return;
       }
+      await upsertShipmentRecord(orderId, { printUrl });
+      auditAdminAction('melhorenvio_print', req, `shipment=${orderId}`);
       res.json({ ok: true, url: printUrl });
     } catch (err) {
       console.error('Melhor Envio print error:', err?.message || 'failed');
@@ -2718,15 +3389,88 @@ async function startServer() {
     }
   });
 
-  app.post('/api/melhorenvio/disconnect', (req, res) => {
-    if (!isAllowedMutationOrigin(req, allowedOrigins)) {
-      res.status(403).json({ error: 'Origem não autorizada.' });
+  app.post('/api/melhorenvio/cancel', requireAdmin, writeRateLimiter, async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const session = await resolveActiveMelhorEnvioSession(req);
+    if (!session) {
+      res.status(401).json({ error: 'Conecte sua conta do Melhor Envio primeiro.' });
       return;
     }
+    const orderId = String(req.body?.orderId ?? '').trim();
+    if (!isValidOrderUuid(orderId)) {
+      res.status(400).json({ error: 'ID de envio inválido.' });
+      return;
+    }
+    const description =
+      sanitizeText(req.body?.description, 140) ||
+      'Cancelado pelo administrador CABIDE BOM';
+    try {
+      const result = await callMelhorEnvioApi(
+        session,
+        '/api/v2/me/shipment/cancel',
+        'POST',
+        {
+          order: {
+            id: orderId,
+            reason_id: '2',
+            description,
+          },
+        }
+      );
+      if (!result.ok) {
+        res.status(result.status >= 400 && result.status < 500 ? result.status : 500).json({
+          error: extractMelhorEnvioError(
+            result.data,
+            'Não foi possível cancelar esta etiqueta no Melhor Envio.'
+          ),
+        });
+        return;
+      }
+      const cancelInfo = result.data?.[orderId] ?? null;
+      if (cancelInfo && cancelInfo.canceled === false) {
+        res.status(400).json({
+          error: 'O Melhor Envio não permitiu cancelar esta etiqueta no status atual.',
+        });
+        return;
+      }
+      await upsertShipmentRecord(orderId, {
+        status: 'cancelled',
+        cancelledAt: new Date().toISOString(),
+      });
+      auditAdminAction('melhorenvio_cancel', req, `shipment=${orderId}`);
+      res.json({ ok: true, orderId, status: 'cancelled' });
+    } catch (err) {
+      console.error('Melhor Envio cancel error:', err?.message || 'failed');
+      res.status(500).json({ error: 'Erro de comunicação ao cancelar a etiqueta.' });
+    }
+  });
+
+  app.get('/api/admin/melhorenvio/shipments', requireAdmin, async (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    try {
+      const shipments = await readShipmentHistory();
+      res.json({ shipments });
+    } catch (err) {
+      console.error('Admin shipments history error:', err?.message || err);
+      res.status(500).json({ error: 'Não foi possível carregar o histórico de envios.' });
+    }
+  });
+
+  app.post('/api/melhorenvio/disconnect', requireAdmin, async (req, res) => {
     const cookies = parseCookies(req.headers.cookie);
     const sid = cookies[MELHOR_ENVIO_SESSION_COOKIE];
     if (sid) meSessions.delete(sid);
+    if (globalOAuthStore.__melhorEnvioActiveSessionId) {
+      meSessions.delete(globalOAuthStore.__melhorEnvioActiveSessionId);
+      globalOAuthStore.__melhorEnvioActiveSessionId = null;
+    }
+    try {
+      await db.deleteStoreSetting(MELHOR_ENVIO_TOKEN_KEY);
+    } catch (err) {
+      console.error('Failed to clear persisted Melhor Envio token:', err?.message || err);
+    }
     res.clearCookie(MELHOR_ENVIO_SESSION_COOKIE, meCookieBase);
+    auditAdminAction('melhorenvio_disconnect', req);
     res.json({ ok: true });
   });
 

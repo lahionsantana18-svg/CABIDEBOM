@@ -36,6 +36,8 @@ function createEmptyJsonStore() {
     sessions: [],
     passwordResets: [],
     adminAccount: null,
+    settings: {},
+    orderShippingDetails: {},
   };
 }
 
@@ -59,6 +61,15 @@ function readJsonStore() {
         ? parsed.passwordResets
         : [],
       adminAccount: parsed?.adminAccount ?? null,
+      settings:
+        parsed?.settings && typeof parsed.settings === 'object'
+          ? parsed.settings
+          : {},
+      orderShippingDetails:
+        parsed?.orderShippingDetails &&
+        typeof parsed.orderShippingDetails === 'object'
+          ? parsed.orderShippingDetails
+          : {},
     };
   } catch (err) {
     console.error('Failed to read store.json:', err?.message || err);
@@ -208,6 +219,16 @@ const MIGRATION_STATEMENTS = [
     password_hash VARCHAR(255) NOT NULL,
     created_at DATETIME NOT NULL,
     UNIQUE KEY uniq_admin_email (email)
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+  `CREATE TABLE IF NOT EXISTS store_settings (
+    setting_key VARCHAR(64) NOT NULL PRIMARY KEY,
+    value_json JSON NOT NULL,
+    updated_at DATETIME NOT NULL
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+  `CREATE TABLE IF NOT EXISTS order_shipping_details (
+    order_code VARCHAR(16) NOT NULL PRIMARY KEY,
+    recipient_json JSON NOT NULL,
+    updated_at DATETIME NOT NULL
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
 ];
 
@@ -1324,5 +1345,143 @@ export const db = {
     }
     writeJsonStore(store);
     return created;
+  },
+
+  // ---------------- Store Settings (admin-only configuration) ----------------
+  async getStoreSetting(key) {
+    if (mode === 'mysql' && pool) {
+      const [rows] = await pool.execute(
+        'SELECT value_json FROM store_settings WHERE setting_key = ? LIMIT 1',
+        [key]
+      );
+      if (!rows[0]) return null;
+      const raw = rows[0].value_json;
+      if (typeof raw === 'string') {
+        try {
+          return JSON.parse(raw);
+        } catch {
+          return null;
+        }
+      }
+      return raw && typeof raw === 'object' ? raw : null;
+    }
+    const store = readJsonStore();
+    const val = store.settings?.[key];
+    return val && typeof val === 'object' ? val : null;
+  },
+
+  async setStoreSetting(key, value) {
+    const now = new Date().toISOString();
+    if (mode === 'mysql' && pool) {
+      await pool.execute(
+        `INSERT INTO store_settings (setting_key, value_json, updated_at)
+         VALUES (?, ?, ?)
+         ON DUPLICATE KEY UPDATE value_json = VALUES(value_json), updated_at = VALUES(updated_at)`,
+        [key, JSON.stringify(value), toMysqlDateTime(now)]
+      );
+      return value;
+    }
+    const store = readJsonStore();
+    store.settings = store.settings && typeof store.settings === 'object' ? store.settings : {};
+    store.settings[key] = value;
+    writeJsonStore(store);
+    return value;
+  },
+
+  async deleteStoreSetting(key) {
+    if (mode === 'mysql' && pool) {
+      await pool.execute(
+        'DELETE FROM store_settings WHERE setting_key = ?',
+        [key]
+      );
+      return true;
+    }
+    const store = readJsonStore();
+    if (store.settings && typeof store.settings === 'object' && key in store.settings) {
+      delete store.settings[key];
+      writeJsonStore(store);
+    }
+    return true;
+  },
+
+  // ---------------- Private Order Shipping Details (admin label generation) ----------------
+  async saveOrderShippingDetails(orderCode, recipient) {
+    const now = new Date().toISOString();
+    if (mode === 'mysql' && pool) {
+      await pool.execute(
+        `INSERT INTO order_shipping_details (order_code, recipient_json, updated_at)
+         VALUES (?, ?, ?)
+         ON DUPLICATE KEY UPDATE recipient_json = VALUES(recipient_json), updated_at = VALUES(updated_at)`,
+        [orderCode, JSON.stringify(recipient), toMysqlDateTime(now)]
+      );
+      return recipient;
+    }
+    const store = readJsonStore();
+    store.orderShippingDetails =
+      store.orderShippingDetails && typeof store.orderShippingDetails === 'object'
+        ? store.orderShippingDetails
+        : {};
+    store.orderShippingDetails[orderCode] = recipient;
+    writeJsonStore(store);
+    return recipient;
+  },
+
+  async getOrderShippingDetails(orderCode) {
+    if (mode === 'mysql' && pool) {
+      const [rows] = await pool.execute(
+        'SELECT recipient_json FROM order_shipping_details WHERE order_code = ? LIMIT 1',
+        [orderCode]
+      );
+      if (!rows[0]) return null;
+      const raw = rows[0].recipient_json;
+      if (typeof raw === 'string') {
+        try {
+          return JSON.parse(raw);
+        } catch {
+          return null;
+        }
+      }
+      return raw && typeof raw === 'object' ? raw : null;
+    }
+    const store = readJsonStore();
+    const val = store.orderShippingDetails?.[orderCode];
+    return val && typeof val === 'object' ? val : null;
+  },
+
+  async listOrderShippingDetailsByCodes(orderCodes) {
+    const map = new Map();
+    if (!Array.isArray(orderCodes) || orderCodes.length === 0) return map;
+    const unique = Array.from(new Set(orderCodes.filter(Boolean)));
+    if (unique.length === 0) return map;
+
+    if (mode === 'mysql' && pool) {
+      const placeholders = unique.map(() => '?').join(', ');
+      const [rows] = await pool.execute(
+        `SELECT order_code, recipient_json FROM order_shipping_details WHERE order_code IN (${placeholders})`,
+        unique
+      );
+      for (const row of rows) {
+        const raw = row.recipient_json;
+        let parsed = null;
+        if (typeof raw === 'string') {
+          try {
+            parsed = JSON.parse(raw);
+          } catch {
+            parsed = null;
+          }
+        } else if (raw && typeof raw === 'object') {
+          parsed = raw;
+        }
+        if (parsed) map.set(row.order_code, parsed);
+      }
+      return map;
+    }
+
+    const store = readJsonStore();
+    for (const code of unique) {
+      const val = store.orderShippingDetails?.[code];
+      if (val && typeof val === 'object') map.set(code, val);
+    }
+    return map;
   },
 };

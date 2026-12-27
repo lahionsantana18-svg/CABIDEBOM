@@ -4,6 +4,7 @@ import type {
   AdminCustomerRow,
   AdminSetupStatus,
 } from '../types/auth';
+import AdminMelhorEnvioTab from './AdminMelhorEnvioTab';
 
 interface AdminPanelModalProps {
   open: boolean;
@@ -64,6 +65,7 @@ export default function AdminPanelModal({
   const [editCpf, setEditCpf] = useState('');
   const [generatedResetCode, setGeneratedResetCode] = useState('');
   const [copiedReset, setCopiedReset] = useState(false);
+  const [activeTab, setActiveTab] = useState<'customers' | 'melhorenvio'>('customers');
 
   const authHeaders = useCallback((): Record<string, string> => {
     const headers: Record<string, string> = {};
@@ -368,6 +370,7 @@ export default function AdminPanelModal({
     }
     setCustomers([]);
     setSelectedDetail(null);
+    setActiveTab('customers');
     onAdminLogout();
   };
 
@@ -395,7 +398,7 @@ export default function AdminPanelModal({
             <p className="me-subtitle">
               {isAdmin
                 ? `Logado como ${adminEmail || 'administrador'}`
-                : 'Área restrita para gestão de clientes cadastrados.'}
+                : 'Área restrita para gestão de clientes, remetente e etiquetas do Melhor Envio.'}
             </p>
           </div>
           <button
@@ -462,9 +465,8 @@ export default function AdminPanelModal({
               <form className="checkout-form" onSubmit={handleBootstrap}>
                 <p className="settings-note">
                   Primeiro acesso detectado. Defina o e-mail e a senha do
-                  administrador principal (mínimo 10 caracteres). Após
-                  confirmar, este cadastro inicial será bloqueado
-                  permanentemente.
+                  administrador principal (mínimo 10 caracteres). Após entrar,
+                  você terá acesso às abas Clientes e Melhor Envio e Etiquetas.
                 </p>
                 <div className="field-group">
                   <label className="field-label" htmlFor="adm-boot-email">
@@ -520,9 +522,20 @@ export default function AdminPanelModal({
               </form>
             ) : (
               <form className="checkout-form" onSubmit={handleAdminLogin}>
+                {authRole === 'customer' && (
+                  <div className="me-status-card" role="status">
+                    <p className="me-helper">
+                      Você está conectado como cliente. Entre com o e-mail e a
+                      senha de administrador para liberar as abas{' '}
+                      <strong>Clientes</strong> e{' '}
+                      <strong>Melhor Envio e Etiquetas</strong>.
+                    </p>
+                  </div>
+                )}
                 <p className="settings-note">
-                  Apenas o administrador autorizado pode consultar, editar ou
-                  exportar os cadastros de clientes.
+                  Apenas o administrador autorizado pode acessar as abas
+                  Clientes e Melhor Envio e Etiquetas (OAuth, remetente,
+                  cotações e etiquetas).
                 </p>
                 <div className="field-group">
                   <label className="field-label" htmlFor="adm-email">
@@ -564,6 +577,38 @@ export default function AdminPanelModal({
             )
           ) : (
             <>
+              <div className="admin-tabs" role="tablist" aria-label="Seções administrativas">
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={activeTab === 'customers'}
+                  className={`admin-tab${activeTab === 'customers' ? ' is-active' : ''}`}
+                  onClick={() => setActiveTab('customers')}
+                >
+                  Clientes
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={activeTab === 'melhorenvio'}
+                  className={`admin-tab${activeTab === 'melhorenvio' ? ' is-active' : ''}`}
+                  onClick={() => setActiveTab('melhorenvio')}
+                >
+                  Melhor Envio e Etiquetas
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-ghost me-compact-btn admin-logout-btn"
+                  onClick={handleLogoutClick}
+                >
+                  Sair
+                </button>
+              </div>
+
+              {activeTab === 'melhorenvio' ? (
+                <AdminMelhorEnvioTab authHeaders={authHeaders} />
+              ) : (
+                <>
               <div className="admin-toolbar">
                 <form
                   className="admin-search-form"
@@ -594,13 +639,6 @@ export default function AdminPanelModal({
                     onClick={handleExportCsv}
                   >
                     {exportingCsv ? 'Exportando...' : 'Exportar CSV'}
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn-ghost me-compact-btn"
-                    onClick={handleLogoutClick}
-                  >
-                    Sair
                   </button>
                 </div>
               </div>
@@ -866,6 +904,8 @@ export default function AdminPanelModal({
                       </tbody>
                     </table>
                   </div>
+                </>
+              )}
                 </>
               )}
             </>

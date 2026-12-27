@@ -1049,6 +1049,24 @@ export default function App() {
     if (authToken) {
       orderHeaders.Authorization = `Bearer ${authToken}`;
     }
+    const defaultAddr =
+      authRole === 'customer'
+        ? userAddresses.find((a) => a.isDefault) || userAddresses[0]
+        : null;
+    const recipientPayload = {
+      name: cleanName,
+      phone: customerPhone.trim(),
+      email: authRole === 'customer' ? currentUser?.email || '' : '',
+      document: authRole === 'customer' ? currentUser?.cpf || '' : '',
+      address: defaultAddr?.street || customerAddress.trim(),
+      number: defaultAddr?.number || '',
+      complement: defaultAddr?.complement || '',
+      district: defaultAddr?.district || '',
+      city: defaultAddr?.city || cleanCity,
+      stateAbbr: defaultAddr?.state || '',
+      postalCode: customerZip.trim() || defaultAddr?.cep || '',
+    };
+
     void fetch('/api/orders', {
       method: 'POST',
       credentials: 'include',
@@ -1059,6 +1077,7 @@ export default function App() {
         city: orderSnapshot.city,
         items: orderSnapshot.items,
         total: orderSnapshot.total,
+        recipient: recipientPayload,
       }),
     })
       .then((res) => (res.ok ? res.json() : null))
@@ -2119,7 +2138,7 @@ export default function App() {
               className="footer-config-btn"
               onClick={() => setMelhorEnvioOpen(true)}
             >
-              Melhor Envio
+              Calcular frete
             </button>
             <button
               type="button"
@@ -2300,9 +2319,18 @@ export default function App() {
                   />
                 </div>
                 <div className="field-group">
-                  <label className="field-label" htmlFor="buyer-zip">
-                    CEP
-                  </label>
+                  <div className="admin-detail-head">
+                    <label className="field-label" htmlFor="buyer-zip">
+                      CEP
+                    </label>
+                    <button
+                      type="button"
+                      className="link-btn"
+                      onClick={() => setMelhorEnvioOpen(true)}
+                    >
+                      Consultar prazo
+                    </button>
+                  </div>
                   <input
                     id="buyer-zip"
                     type="text"
@@ -2618,6 +2646,14 @@ export default function App() {
       <MelhorEnvioModal
         open={melhorEnvioOpen}
         onClose={() => setMelhorEnvioOpen(false)}
+        bagItems={bag.map((it) => ({
+          productId: it.productId,
+          kitId: it.kitId,
+          qty: it.qty,
+          units: it.units,
+          price: it.price,
+        }))}
+        defaultPostalCode={customerZip}
       />
 
       <CustomerAccountModal

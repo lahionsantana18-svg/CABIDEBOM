@@ -98,3 +98,16 @@ CREATE TABLE IF NOT EXISTS admin_accounts (
   created_at DATETIME NOT NULL,
   UNIQUE KEY uniq_admin_email (email)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS store_settings (
+  setting_key VARCHAR(64) NOT NULL PRIMARY KEY,
+  value_json JSON NOT NULL,
+  updated_at DATETIME NOT NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS order_shipping_details (
+  order_code VARCHAR(16) NOT NULL PRIMARY KEY,
+  recipient_json JSON NOT NULL,
+  updated_at DATETIME NOT NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+

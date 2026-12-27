@@ -54,6 +54,66 @@ export interface AdminSetupStatus {
   needsBootstrap: boolean;
 }
 
+export interface MelhorEnvioSender {
+  name: string;
+  phone: string;
+  email: string;
+  document: string;
+  address: string;
+  number: string;
+  complement: string;
+  district: string;
+  city: string;
+  stateAbbr: string;
+  postalCode: string;
+  updatedAt?: string;
+}
+
+export interface AdminMelhorEnvioStatus {
+  configured: boolean;
+  connected: boolean;
+  sandbox: boolean;
+  redirectUri: string;
+  expiresAt: string | null;
+  originConfigured: boolean;
+  sender: MelhorEnvioSender | null;
+}
+
+export interface AdminOrderPackageEstimate {
+  width: number;
+  height: number;
+  length: number;
+  weight: number;
+  insuranceValue: number;
+  quantity: number;
+}
+
+export interface AdminOrderRow {
+  code: string;
+  firstName: string;
+  city: string;
+  items: CustomerOrder['items'];
+  total: number;
+  status: string;
+  deliveryStatus: 'pending' | 'received';
+  createdAt: string;
+  recipient: MelhorEnvioSender;
+  packageEstimate: AdminOrderPackageEstimate;
+}
+
+export interface AdminShipmentRecord {
+  id: string;
+  orderCode: string;
+  protocol: string;
+  service: number | null;
+  status: string;
+  price: string | number | null;
+  printUrl: string | null;
+  createdAt: string;
+  updatedAt: string;
+  cancelledAt?: string | null;
+}
+
 export const BRAZIL_UFS = [
   'AC', 'AL', 'AP', 'AM', 'BA', 'CE', 'DF', 'ES', 'GO',
   'MA', 'MT', 'MS', 'MG', 'PA', 'PB', 'PR', 'PE', 'PI',
