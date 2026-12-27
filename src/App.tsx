@@ -6,10 +6,18 @@ import QRCode from 'qrcode';
 import { initHeroCanvas } from './webgl/heroCanvas';
 import { initSpecsCanvas } from './webgl/specsCanvas';
 import PixSettingsModal from './components/PixSettingsModal';
+import MelhorEnvioModal from './components/MelhorEnvioModal';
+import CustomerAccountModal from './components/CustomerAccountModal';
+import AdminPanelModal from './components/AdminPanelModal';
 import FlashSaleSection, { type FlashDeal } from './components/FlashSaleSection';
 import ReviewsSection from './components/ReviewsSection';
 import OrdersDrawer from './components/OrdersDrawer';
 import { VoiceAssistantModal, VoiceHeroButton } from './components/VoiceAssistant';
+import type {
+  AuthRole,
+  CustomerAddress,
+  CustomerUser,
+} from './types/auth';
 import {
   EMPTY_REVIEW_STATS,
   loadLocalOrders,
@@ -370,6 +378,14 @@ export default function App() {
     loadStoreConfig()
   );
   const [settingsOpen, setSettingsOpen] = useState<boolean>(false);
+  const [melhorEnvioOpen, setMelhorEnvioOpen] = useState<boolean>(false);
+  const [accountOpen, setAccountOpen] = useState<boolean>(false);
+  const [adminOpen, setAdminOpen] = useState<boolean>(false);
+  const [authToken, setAuthToken] = useState<string>('');
+  const [authRole, setAuthRole] = useState<AuthRole>(null);
+  const [currentUser, setCurrentUser] = useState<CustomerUser | null>(null);
+  const [userAddresses, setUserAddresses] = useState<CustomerAddress[]>([]);
+  const [adminEmail, setAdminEmail] = useState<string>('');
   const [voiceOpen, setVoiceOpen] = useState<boolean>(false);
   const [ordersOpen, setOrdersOpen] = useState<boolean>(false);
   const [orders, setOrders] = useState<StoredOrderSummary[]>(() =>
@@ -436,6 +452,58 @@ export default function App() {
       cancelled = true;
     };
   }, []);
+
+  // Restore HttpOnly cookie session securely on reload (token never stored in localStorage)
+  useEffect(() => {
+    let cancelled = false;
+    fetch('/api/auth/me', { credentials: 'include' })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (cancelled || !data) return;
+        if (data.role === 'customer' && data.user) {
+          setAuthRole('customer');
+          setCurrentUser(data.user as CustomerUser);
+          setUserAddresses(
+            Array.isArray(data.addresses)
+              ? (data.addresses as CustomerAddress[])
+              : []
+          );
+        } else if (data.role === 'admin') {
+          setAuthRole('admin');
+          setAdminEmail(String(data.email || ''));
+        }
+      })
+      .catch(() => {
+        // Stay signed out on network failure
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // Pre-fill empty checkout fields from logged-in customer without overwriting user edits
+  useEffect(() => {
+    if (!currentUser || authRole !== 'customer') return;
+    setCustomerName((prev) => prev || currentUser.fullName);
+    setCustomerPhone(
+      (prev) => prev || currentUser.phone || currentUser.phoneRaw
+    );
+    const defaultAddr =
+      userAddresses.find((a) => a.isDefault) || userAddresses[0];
+    if (defaultAddr) {
+      setCustomerZip((prev) => prev || defaultAddr.cep);
+      setCustomerAddress((prev) => {
+        if (prev) return prev;
+        const comp = defaultAddr.complement
+          ? `, ${defaultAddr.complement}`
+          : '';
+        return `${defaultAddr.street}, ${defaultAddr.number}${comp} - ${defaultAddr.district}`;
+      });
+      setCustomerCity(
+        (prev) => prev || `${defaultAddr.city} - ${defaultAddr.state}`
+      );
+    }
+  }, [authRole, currentUser, userAddresses]);
 
   useEffect(() => {
     let cancelled = false;
@@ -690,6 +758,9 @@ export default function App() {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         if (voiceOpen) setVoiceOpen(false);
+        else if (adminOpen) setAdminOpen(false);
+        else if (accountOpen) setAccountOpen(false);
+        else if (melhorEnvioOpen) setMelhorEnvioOpen(false);
         else if (settingsOpen) setSettingsOpen(false);
         else if (ordersOpen) setOrdersOpen(false);
         else if (drawerOpen) setDrawerOpen(false);
@@ -697,7 +768,15 @@ export default function App() {
     };
     document.addEventListener('keydown', onKeyDown);
     return () => document.removeEventListener('keydown', onKeyDown);
-  }, [drawerOpen, ordersOpen, settingsOpen, voiceOpen]);
+  }, [
+    accountOpen,
+    adminOpen,
+    drawerOpen,
+    melhorEnvioOpen,
+    ordersOpen,
+    settingsOpen,
+    voiceOpen,
+  ]);
 
   const selectStage = (idx: number) => {
     stageIdxRef.current = idx;
@@ -948,10 +1027,17 @@ export default function App() {
       reviewedProductIds: [],
     };
 
-    // Persist non-PII order summary on backend so delivery confirmation & reviews are verified
+    // Persist order summary on backend (auto-linked to logged-in customer; guest checkout preserved)
+    const orderHeaders: Record<string, string> = {
+      'Content-Type': 'application/json',
+    };
+    if (authToken) {
+      orderHeaders.Authorization = `Bearer ${authToken}`;
+    }
     void fetch('/api/orders', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      credentials: 'include',
+      headers: orderHeaders,
       body: JSON.stringify({
         code: orderSnapshot.code,
         firstName: orderSnapshot.firstName,
@@ -1054,6 +1140,23 @@ export default function App() {
           </nav>
 
           <div className="header-actions-group">
+            <button
+              type="button"
+              className="header-account-btn"
+              onClick={() => setAccountOpen(true)}
+              aria-label={
+                authRole === 'customer' && currentUser
+                  ? 'Abrir minha conta'
+                  : 'Entrar ou criar conta'
+              }
+            >
+              <span>
+                {authRole === 'customer' && currentUser
+                  ? currentUser.fullName.split(/\s+/)[0]
+                  : 'Entrar'}
+              </span>
+            </button>
+
             <button
               type="button"
               className="header-orders-btn"
@@ -1992,6 +2095,20 @@ export default function App() {
             <button
               type="button"
               className="footer-config-btn"
+              onClick={() => setAdminOpen(true)}
+            >
+              Painel Admin
+            </button>
+            <button
+              type="button"
+              className="footer-config-btn"
+              onClick={() => setMelhorEnvioOpen(true)}
+            >
+              Melhor Envio
+            </button>
+            <button
+              type="button"
+              className="footer-config-btn"
               onClick={() => setSettingsOpen(true)}
             >
               {hasPixKey ? 'Pix configurado' : 'Configurar Pix'}
@@ -2481,6 +2598,61 @@ export default function App() {
         onClose={() => setOrdersOpen(false)}
         onOrderUpdated={upsertOrder}
         onReviewPublished={handleReviewPublished}
+      />
+
+      <MelhorEnvioModal
+        open={melhorEnvioOpen}
+        onClose={() => setMelhorEnvioOpen(false)}
+      />
+
+      <CustomerAccountModal
+        open={accountOpen}
+        authToken={authToken}
+        authRole={authRole}
+        user={currentUser}
+        addresses={userAddresses}
+        onClose={() => setAccountOpen(false)}
+        onAuthSuccess={({ token, role, user, addresses }) => {
+          setAuthToken(token);
+          setAuthRole(role);
+          setCurrentUser(user);
+          setUserAddresses(addresses);
+        }}
+        onUserUpdated={(nextUser) => setCurrentUser(nextUser)}
+        onAddressesUpdated={(nextAddresses) => setUserAddresses(nextAddresses)}
+        onLogout={() => {
+          setAuthToken('');
+          setAuthRole(null);
+          setCurrentUser(null);
+          setUserAddresses([]);
+          setAdminEmail('');
+        }}
+        onOpenOrdersDrawer={(linkedOrders) => {
+          if (linkedOrders && linkedOrders.length > 0) {
+            linkedOrders.forEach((ord) => upsertOrder(ord));
+          }
+          setOrdersOpen(true);
+        }}
+      />
+
+      <AdminPanelModal
+        open={adminOpen}
+        authToken={authToken}
+        authRole={authRole}
+        adminEmail={adminEmail}
+        onClose={() => setAdminOpen(false)}
+        onAdminAuthSuccess={({ token, email }) => {
+          setAuthToken(token);
+          setAuthRole('admin');
+          setAdminEmail(email);
+          setCurrentUser(null);
+          setUserAddresses([]);
+        }}
+        onAdminLogout={() => {
+          setAuthToken('');
+          setAuthRole(null);
+          setAdminEmail('');
+        }}
       />
     </>
   );

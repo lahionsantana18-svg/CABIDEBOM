@@ -13,6 +13,25 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { WebSocket, WebSocketServer } from 'ws';
+import { db, getDatabaseMode, initDatabase } from './server/db.js';
+import {
+  RESET_TTL_MS,
+  SESSION_COOKIE_NAME,
+  SESSION_TTL_MS,
+  cleanText,
+  createEntityId,
+  createOpaqueToken,
+  escapeCsvCell,
+  hashPassword,
+  normalizeAndValidateCpf,
+  normalizeEmail,
+  normalizePhone,
+  safeEqualStrings,
+  sha256Hex,
+  toPublicCustomer,
+  validateAddressInput,
+  verifyPassword,
+} from './server/auth.js';
 
 const VALID_PIX_KEY_TYPES = new Set(['cpf', 'cnpj', 'email', 'phone', 'evp']);
 
@@ -313,7 +332,8 @@ const MELHOR_ENVIO_MAX_STATES = 500;
 const MELHOR_ENVIO_MAX_SESSIONS = 100;
 const MELHOR_ENVIO_DEFAULT_REDIRECT_URI =
   'https://cabidebom.com.br/api/melhorenvio/callback';
-const MELHOR_ENVIO_DEFAULT_SCOPES = 'shipping-calculate shipping-tracking';
+const MELHOR_ENVIO_DEFAULT_SCOPES =
+  'shipping-calculate cart-read cart-write shipping-checkout shipping-generate shipping-print shipping-tracking';
 
 const globalOAuthStore = globalThis;
 const mePendingStates = (globalOAuthStore.__melhorEnvioPendingStates ??=
@@ -376,8 +396,97 @@ function getMelhorEnvioUserAgent() {
   return raw ? raw.slice(0, 120) : 'CABIDE BOM (contato@cabidebom.com.br)';
 }
 
-function sha256Hex(value) {
-  return crypto.createHash('sha256').update(value, 'utf8').digest('hex');
+function isAllowedMutationOrigin(req, allowedOrigins) {
+  const origin = req.headers.origin;
+  if (!origin || typeof origin !== 'string') return false;
+  let parsedOrigin;
+  try {
+    parsedOrigin = new URL(origin);
+  } catch {
+    return false;
+  }
+  const normalized = parsedOrigin.origin;
+  if (allowedOrigins.has(normalized)) return true;
+  if (normalized === getMelhorEnvioExpectedOrigin()) return true;
+
+  const appUrlRaw = String(process.env.APP_URL ?? '').trim();
+  if (appUrlRaw) {
+    try {
+      if (normalized === new URL(appUrlRaw).origin) return true;
+    } catch {
+      // Ignore malformed APP_URL
+    }
+  }
+
+  const hostHeader = String(
+    req.headers['x-forwarded-host'] || req.headers.host || ''
+  )
+    .split(',')[0]
+    .trim()
+    .toLowerCase();
+  if (hostHeader && parsedOrigin.host.toLowerCase() === hostHeader) {
+    return true;
+  }
+  return false;
+}
+
+function normalizeCep(raw) {
+  const digits = String(raw ?? '').replace(/\D/g, '');
+  return digits.length === 8 ? digits : '';
+}
+
+function normalizePhoneDigits(raw) {
+  const digits = String(raw ?? '').replace(/\D/g, '');
+  return digits.length >= 10 && digits.length <= 13 ? digits : '';
+}
+
+function normalizeDocumentDigits(raw) {
+  const digits = String(raw ?? '').replace(/\D/g, '');
+  return digits.length === 11 || digits.length === 14 ? digits : '';
+}
+
+function isValidOrderUuid(raw) {
+  return typeof raw === 'string' && /^[a-zA-Z0-9-]{8,64}$/.test(raw.trim());
+}
+
+function extractMelhorEnvioError(payload, fallback) {
+  if (!payload || typeof payload !== 'object') return fallback;
+  if (typeof payload.message === 'string' && payload.message.trim()) {
+    return payload.message.trim().slice(0, 220);
+  }
+  if (typeof payload.error === 'string' && payload.error.trim()) {
+    return payload.error.trim().slice(0, 220);
+  }
+  if (payload.errors && typeof payload.errors === 'object') {
+    const firstKey = Object.keys(payload.errors)[0];
+    const firstVal = firstKey ? payload.errors[firstKey] : null;
+    if (Array.isArray(firstVal) && typeof firstVal[0] === 'string') {
+      return `${firstKey}: ${firstVal[0]}`.slice(0, 220);
+    }
+    if (typeof firstVal === 'string') {
+      return `${firstKey}: ${firstVal}`.slice(0, 220);
+    }
+  }
+  return fallback;
+}
+
+async function callMelhorEnvioApi(session, apiPath, method = 'POST', body) {
+  const baseUrl = session.sandbox
+    ? 'https://sandbox.melhorenvio.com.br'
+    : 'https://www.melhorenvio.com.br';
+  const resp = await fetch(`${baseUrl}${apiPath}`, {
+    method,
+    headers: {
+      Accept: 'application/json',
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${session.accessToken}`,
+      'User-Agent': getMelhorEnvioUserAgent(),
+    },
+    body: body !== undefined ? JSON.stringify(body) : undefined,
+    signal: AbortSignal.timeout(15_000),
+  });
+  const data = await resp.json().catch(() => null);
+  return { ok: resp.ok, status: resp.status, data };
 }
 
 function parseCookies(cookieHeader) {
@@ -662,11 +771,13 @@ function computeReviewStats(reviews) {
 }
 
 async function startServer() {
+  await initDatabase();
   const app = express();
   const allowedOrigins = getAllowedOrigins();
   const apiRateLimiter = createRateLimiter({ windowMs: 60_000, max: 120 });
   const chatRateLimiter = createRateLimiter({ windowMs: 60_000, max: 20 });
   const writeRateLimiter = createRateLimiter({ windowMs: 60_000, max: 30 });
+  const authRateLimiter = createRateLimiter({ windowMs: 60_000, max: 25 });
 
   app.disable('x-powered-by');
   app.set('trust proxy', 1);
@@ -739,8 +850,8 @@ async function startServer() {
       if (allowedOrigins.has(normalized)) {
         res.setHeader('Access-Control-Allow-Origin', normalized);
         res.setHeader('Vary', 'Origin');
-        res.setHeader('Access-Control-Allow-Methods', 'GET,POST,OPTIONS');
-        res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+        res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,DELETE,OPTIONS');
+        res.setHeader('Access-Control-Allow-Headers', 'Content-Type,Authorization');
       } else if (req.method === 'OPTIONS') {
         res.status(403).end();
         return;
@@ -814,8 +925,885 @@ async function startServer() {
     }
   });
 
-  // Orders & real post-delivery customer reviews
-  app.post('/api/orders', writeRateLimiter, (req, res) => {
+  // Session auth helpers (Bearer token in memory takes priority; HttpOnly cookie enables safe reload)
+  const sessionCookieBase = {
+    httpOnly: true,
+    secure: isProd,
+    sameSite: isProd ? 'none' : 'lax',
+    path: '/',
+    ...(isProd ? { partitioned: true } : {}),
+  };
+
+  function extractRequestToken(req) {
+    const authHeader = req.headers.authorization;
+    if (typeof authHeader === 'string' && authHeader.startsWith('Bearer ')) {
+      const token = authHeader.slice(7).trim();
+      if (token.length >= 32) return { token, viaCookie: false };
+    }
+    const cookies = parseCookies(req.headers.cookie);
+    const cookieToken = cookies[SESSION_COOKIE_NAME];
+    if (typeof cookieToken === 'string' && cookieToken.length >= 32) {
+      return { token: cookieToken, viaCookie: true };
+    }
+    return { token: '', viaCookie: false };
+  }
+
+  async function resolveSession(req) {
+    const { token, viaCookie } = extractRequestToken(req);
+    if (!token) return null;
+    const session = await db.findSession(sha256Hex(token));
+    if (!session) return null;
+    return { ...session, token, viaCookie };
+  }
+
+  function isSafeCookieMutation(req, session) {
+    if (!session?.viaCookie) return true;
+    // Enforce Origin check when authenticating mutations via cookie (CSRF defense)
+    return isAllowedMutationOrigin(req, allowedOrigins);
+  }
+
+  async function requireCustomer(req, res, next) {
+    try {
+      const session = await resolveSession(req);
+      if (!session || session.role !== 'customer' || !session.userId) {
+        res.status(401).json({ error: 'Faça login na sua conta para continuar.' });
+        return;
+      }
+      if (req.method !== 'GET' && !isSafeCookieMutation(req, session)) {
+        res.status(403).json({ error: 'Origem não autorizada.' });
+        return;
+      }
+      req.auth = session;
+      next();
+    } catch (err) {
+      console.error('Auth customer error:', err?.message || err);
+      res.status(500).json({ error: 'Erro ao validar sessão.' });
+    }
+  }
+
+  async function requireAdmin(req, res, next) {
+    try {
+      const session = await resolveSession(req);
+      if (!session) {
+        res.status(401).json({ error: 'Acesso restrito. Faça login como administrador.' });
+        return;
+      }
+      if (session.role !== 'admin') {
+        res.status(403).json({ error: 'Permissão exclusiva de administrador.' });
+        return;
+      }
+      if (req.method !== 'GET' && !isSafeCookieMutation(req, session)) {
+        res.status(403).json({ error: 'Origem não autorizada.' });
+        return;
+      }
+      req.auth = session;
+      next();
+    } catch (err) {
+      console.error('Auth admin error:', err?.message || err);
+      res.status(500).json({ error: 'Erro ao validar permissão administrativa.' });
+    }
+  }
+
+  async function issueSession(res, { role, userId, email }) {
+    const token = createOpaqueToken();
+    const expiresAt = new Date(Date.now() + SESSION_TTL_MS).toISOString();
+    await db.createSession({
+      tokenHash: sha256Hex(token),
+      role,
+      userId: userId || null,
+      email,
+      expiresAt,
+    });
+    res.cookie(SESSION_COOKIE_NAME, token, {
+      ...sessionCookieBase,
+      maxAge: SESSION_TTL_MS,
+    });
+    return token;
+  }
+
+  async function buildOrderSummaryAsync(order) {
+    const reviewedProductIds = await db.listReviewsByOrderCode(order.code);
+    return {
+      code: order.code,
+      firstName: order.firstName,
+      city: order.city,
+      items: order.items,
+      total: order.total,
+      status: order.status || 'awaiting_payment',
+      createdAt: order.createdAt,
+      deliveryStatus: order.deliveryStatus,
+      receivedAt: order.receivedAt ?? null,
+      reviewedProductIds,
+    };
+  }
+
+  // ---------------- Customer Authentication Routes ----------------
+  app.get('/api/auth/me', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    try {
+      const session = await resolveSession(req);
+      if (!session) {
+        res.json({ role: null, dbMode: getDatabaseMode() });
+        return;
+      }
+      if (session.role === 'admin') {
+        res.json({
+          role: 'admin',
+          email: session.email,
+          dbMode: getDatabaseMode(),
+        });
+        return;
+      }
+      const customer = await db.findCustomerById(session.userId);
+      if (!customer) {
+        await db.deleteSession(session.tokenHash);
+        res.clearCookie(SESSION_COOKIE_NAME, sessionCookieBase);
+        res.json({ role: null, dbMode: getDatabaseMode() });
+        return;
+      }
+      const addresses = await db.listAddresses(customer.id);
+      res.json({
+        role: 'customer',
+        user: toPublicCustomer(customer),
+        addresses,
+        dbMode: getDatabaseMode(),
+      });
+    } catch (err) {
+      console.error('/api/auth/me error:', err?.message || err);
+      res.status(500).json({ error: 'Não foi possível verificar a sessão.' });
+    }
+  });
+
+  app.post('/api/auth/register', authRateLimiter, async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const fullName = cleanText(req.body?.fullName, 120);
+    const email = normalizeEmail(req.body?.email);
+    const phone = normalizePhone(req.body?.phone);
+    const cpfCheck = normalizeAndValidateCpf(req.body?.cpf);
+    const password = typeof req.body?.password === 'string' ? req.body.password : '';
+    const lgpdConsent = Boolean(req.body?.lgpdConsent);
+
+    if (fullName.length < 3) {
+      res.status(400).json({ error: 'Informe seu nome completo.' });
+      return;
+    }
+    if (!email) {
+      res.status(400).json({ error: 'Informe um e-mail válido.' });
+      return;
+    }
+    if (!phone) {
+      res.status(400).json({ error: 'Informe um telefone/WhatsApp válido com DDD.' });
+      return;
+    }
+    if (!cpfCheck.valid) {
+      res.status(400).json({ error: 'O CPF informado é inválido.' });
+      return;
+    }
+    if (password.length < 8 || password.length > 128) {
+      res.status(400).json({ error: 'A senha precisa ter entre 8 e 128 caracteres.' });
+      return;
+    }
+    if (!lgpdConsent) {
+      res.status(400).json({
+        error: 'É necessário aceitar o uso dos dados conforme a LGPD para criar sua conta.',
+      });
+      return;
+    }
+
+    const addrValidation = validateAddressInput({
+      ...req.body?.address,
+      label: req.body?.address?.label || 'Principal',
+      isDefault: true,
+    });
+    if (addrValidation.error) {
+      res.status(400).json({ error: addrValidation.error });
+      return;
+    }
+
+    try {
+      const existing = await db.findCustomerByEmail(email);
+      if (existing) {
+        res.status(409).json({
+          error: 'Já existe uma conta cadastrada com este e-mail.',
+        });
+        return;
+      }
+
+      const customerId = createEntityId('cus');
+      const passwordHash = hashPassword(password);
+      const addressId = createEntityId('addr');
+
+      const created = await db.createCustomer(
+        {
+          id: customerId,
+          fullName,
+          email,
+          phone,
+          cpf: cpfCheck.value,
+          passwordHash,
+        },
+        {
+          id: addressId,
+          ...addrValidation.value,
+        }
+      );
+
+      const token = await issueSession(res, {
+        role: 'customer',
+        userId: customerId,
+        email,
+      });
+      const addresses = await db.listAddresses(customerId);
+      res.status(201).json({
+        token,
+        role: 'customer',
+        user: toPublicCustomer(created),
+        addresses,
+      });
+    } catch (err) {
+      if (err?.code === 'ER_DUP_ENTRY') {
+        res.status(409).json({ error: 'Este e-mail já está cadastrado.' });
+        return;
+      }
+      console.error('Register error:', err?.message || err);
+      res.status(500).json({ error: 'Não foi possível criar sua conta agora.' });
+    }
+  });
+
+  app.post('/api/auth/login', authRateLimiter, async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const email = normalizeEmail(req.body?.email);
+    const password = typeof req.body?.password === 'string' ? req.body.password : '';
+
+    if (!email || !password) {
+      res.status(400).json({ error: 'Informe e-mail e senha.' });
+      return;
+    }
+
+    try {
+      const customer = await db.findCustomerByEmail(email);
+      if (!customer || !verifyPassword(password, customer.passwordHash)) {
+        res.status(401).json({ error: 'E-mail ou senha incorretos.' });
+        return;
+      }
+      const token = await issueSession(res, {
+        role: 'customer',
+        userId: customer.id,
+        email: customer.email,
+      });
+      const addresses = await db.listAddresses(customer.id);
+      res.json({
+        token,
+        role: 'customer',
+        user: toPublicCustomer(customer),
+        addresses,
+      });
+    } catch (err) {
+      console.error('Login error:', err?.message || err);
+      res.status(500).json({ error: 'Não foi possível entrar agora.' });
+    }
+  });
+
+  app.post('/api/auth/logout', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const session = await resolveSession(req);
+    if (session) {
+      await db.deleteSession(session.tokenHash);
+    }
+    res.clearCookie(SESSION_COOKIE_NAME, sessionCookieBase);
+    res.json({ ok: true });
+  });
+
+  app.post('/api/auth/forgot-password', authRateLimiter, async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const email = normalizeEmail(req.body?.email);
+    if (!email) {
+      res.status(400).json({ error: 'Informe um e-mail válido.' });
+      return;
+    }
+    const neutralMessage =
+      'Se o e-mail estiver cadastrado, um código de redefinição foi gerado (válido por 30 minutos).';
+
+    try {
+      const customer = await db.findCustomerByEmail(email);
+      if (!customer) {
+        res.json({ message: neutralMessage });
+        return;
+      }
+      const rawToken = createOpaqueToken();
+      await db.createPasswordReset({
+        tokenHash: sha256Hex(rawToken),
+        customerId: customer.id,
+        expiresAt: new Date(Date.now() + RESET_TTL_MS).toISOString(),
+      });
+      // In non-production preview (before SMTP is configured), expose single-use code for testing.
+      // In production, never return reset tokens in the HTTP response.
+      if (!isProd) {
+        res.json({ message: neutralMessage, previewResetToken: rawToken });
+        return;
+      }
+      res.json({ message: neutralMessage });
+    } catch (err) {
+      console.error('Forgot password error:', err?.message || err);
+      res.status(500).json({ error: 'Não foi possível iniciar a recuperação agora.' });
+    }
+  });
+
+  app.post('/api/auth/reset-password', authRateLimiter, async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const token = typeof req.body?.token === 'string' ? req.body.token.trim() : '';
+    const newPassword =
+      typeof req.body?.newPassword === 'string' ? req.body.newPassword : '';
+
+    if (token.length < 32) {
+      res.status(400).json({ error: 'Código de redefinição inválido.' });
+      return;
+    }
+    if (newPassword.length < 8 || newPassword.length > 128) {
+      res.status(400).json({
+        error: 'A nova senha precisa ter entre 8 e 128 caracteres.',
+      });
+      return;
+    }
+
+    try {
+      const reset = await db.consumePasswordReset(sha256Hex(token));
+      if (!reset) {
+        res.status(400).json({
+          error: 'Código de redefinição inválido, usado ou expirado.',
+        });
+        return;
+      }
+      await db.updateCustomer(reset.customerId, {
+        passwordHash: hashPassword(newPassword),
+      });
+      await db.deleteCustomerSessions(reset.customerId);
+      res.clearCookie(SESSION_COOKIE_NAME, sessionCookieBase);
+      res.json({ ok: true, message: 'Senha atualizada com sucesso. Faça login novamente.' });
+    } catch (err) {
+      console.error('Reset password error:', err?.message || err);
+      res.status(500).json({ error: 'Não foi possível redefinir a senha.' });
+    }
+  });
+
+  // ---------------- Authenticated Customer Area Routes ----------------
+  app.put('/api/customer/profile', requireCustomer, writeRateLimiter, async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const fullName = cleanText(req.body?.fullName, 120);
+    const email = normalizeEmail(req.body?.email);
+    const phone = normalizePhone(req.body?.phone);
+    const cpfCheck = normalizeAndValidateCpf(req.body?.cpf);
+
+    if (fullName.length < 3) {
+      res.status(400).json({ error: 'Informe seu nome completo.' });
+      return;
+    }
+    if (!email) {
+      res.status(400).json({ error: 'Informe um e-mail válido.' });
+      return;
+    }
+    if (!phone) {
+      res.status(400).json({ error: 'Informe um telefone/WhatsApp válido.' });
+      return;
+    }
+    if (!cpfCheck.valid) {
+      res.status(400).json({ error: 'CPF inválido.' });
+      return;
+    }
+
+    try {
+      const existing = await db.findCustomerByEmail(email);
+      if (existing && existing.id !== req.auth.userId) {
+        res.status(409).json({ error: 'Este e-mail já está em uso por outra conta.' });
+        return;
+      }
+      const updated = await db.updateCustomer(req.auth.userId, {
+        fullName,
+        email,
+        phone,
+        cpf: cpfCheck.value,
+      });
+      if (!updated) {
+        res.status(404).json({ error: 'Conta não encontrada.' });
+        return;
+      }
+      res.json({ user: toPublicCustomer(updated) });
+    } catch (err) {
+      console.error('Update profile error:', err?.message || err);
+      res.status(500).json({ error: 'Erro ao atualizar dados cadastrais.' });
+    }
+  });
+
+  app.put('/api/customer/password', requireCustomer, authRateLimiter, async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const currentPassword =
+      typeof req.body?.currentPassword === 'string' ? req.body.currentPassword : '';
+    const newPassword =
+      typeof req.body?.newPassword === 'string' ? req.body.newPassword : '';
+
+    if (newPassword.length < 8 || newPassword.length > 128) {
+      res.status(400).json({ error: 'A nova senha deve ter entre 8 e 128 caracteres.' });
+      return;
+    }
+
+    try {
+      const customer = await db.findCustomerById(req.auth.userId);
+      if (!customer || !verifyPassword(currentPassword, customer.passwordHash)) {
+        res.status(401).json({ error: 'Senha atual incorreta.' });
+        return;
+      }
+      await db.updateCustomer(customer.id, {
+        passwordHash: hashPassword(newPassword),
+      });
+      res.json({ ok: true });
+    } catch (err) {
+      console.error('Change password error:', err?.message || err);
+      res.status(500).json({ error: 'Não foi possível alterar sua senha.' });
+    }
+  });
+
+  app.post('/api/customer/delete-account', requireCustomer, authRateLimiter, async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const password = typeof req.body?.password === 'string' ? req.body.password : '';
+    try {
+      const customer = await db.findCustomerById(req.auth.userId);
+      if (!customer || !verifyPassword(password, customer.passwordHash)) {
+        res.status(401).json({ error: 'Confirme sua senha atual para excluir a conta.' });
+        return;
+      }
+      await db.anonymizeCustomer(customer.id);
+      res.clearCookie(SESSION_COOKIE_NAME, sessionCookieBase);
+      res.json({ ok: true });
+    } catch (err) {
+      console.error('Delete account error:', err?.message || err);
+      res.status(500).json({ error: 'Não foi possível encerrar sua conta agora.' });
+    }
+  });
+
+  app.get('/api/customer/addresses', requireCustomer, async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    try {
+      const addresses = await db.listAddresses(req.auth.userId);
+      res.json({ addresses });
+    } catch (err) {
+      console.error('List addresses error:', err?.message || err);
+      res.status(500).json({ error: 'Erro ao carregar endereços.' });
+    }
+  });
+
+  app.post('/api/customer/addresses', requireCustomer, writeRateLimiter, async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const check = validateAddressInput(req.body);
+    if (check.error) {
+      res.status(400).json({ error: check.error });
+      return;
+    }
+    try {
+      const existing = await db.listAddresses(req.auth.userId);
+      if (existing.length >= 10) {
+        res.status(400).json({ error: 'Limite máximo de 10 endereços atingido.' });
+        return;
+      }
+      const created = await db.createAddress({
+        id: createEntityId('addr'),
+        customerId: req.auth.userId,
+        ...check.value,
+        isDefault: existing.length === 0 ? true : check.value.isDefault,
+      });
+      const addresses = await db.listAddresses(req.auth.userId);
+      res.status(201).json({ address: created, addresses });
+    } catch (err) {
+      console.error('Create address error:', err?.message || err);
+      res.status(500).json({ error: 'Erro ao salvar endereço.' });
+    }
+  });
+
+  app.put('/api/customer/addresses/:id', requireCustomer, writeRateLimiter, async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const addressId = cleanText(req.params.id, 40);
+    const check = validateAddressInput(req.body);
+    if (check.error) {
+      res.status(400).json({ error: check.error });
+      return;
+    }
+    try {
+      const updated = await db.updateAddress(
+        req.auth.userId,
+        addressId,
+        check.value
+      );
+      if (!updated) {
+        res.status(404).json({ error: 'Endereço não encontrado.' });
+        return;
+      }
+      const addresses = await db.listAddresses(req.auth.userId);
+      res.json({ address: updated, addresses });
+    } catch (err) {
+      console.error('Update address error:', err?.message || err);
+      res.status(500).json({ error: 'Erro ao atualizar endereço.' });
+    }
+  });
+
+  app.delete('/api/customer/addresses/:id', requireCustomer, writeRateLimiter, async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const addressId = cleanText(req.params.id, 40);
+    try {
+      const deleted = await db.deleteAddress(req.auth.userId, addressId);
+      if (!deleted) {
+        res.status(404).json({ error: 'Endereço não encontrado.' });
+        return;
+      }
+      const addresses = await db.listAddresses(req.auth.userId);
+      res.json({ ok: true, addresses });
+    } catch (err) {
+      console.error('Delete address error:', err?.message || err);
+      res.status(500).json({ error: 'Erro ao remover endereço.' });
+    }
+  });
+
+  app.get('/api/customer/orders', requireCustomer, async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    try {
+      const list = await db.listOrdersByCustomer(req.auth.userId);
+      const orders = await Promise.all(list.map(buildOrderSummaryAsync));
+      res.json({ orders });
+    } catch (err) {
+      console.error('Customer orders error:', err?.message || err);
+      res.status(500).json({ error: 'Erro ao carregar seus pedidos.' });
+    }
+  });
+
+  // ---------------- Restricted Admin Panel Routes ----------------
+  app.get('/api/admin/setup-status', async (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const envConfigured = Boolean(process.env.ADMIN_PASSWORD?.trim());
+    const stored = await db.getAdminAccount();
+    res.json({
+      dbMode: getDatabaseMode(),
+      envConfigured,
+      needsBootstrap: !envConfigured && !stored,
+    });
+  });
+
+  // One-time first-run admin setup (permanently locked once claimed or when ADMIN_PASSWORD env var is set)
+  app.post('/api/admin/bootstrap', authRateLimiter, async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    if (process.env.ADMIN_PASSWORD?.trim()) {
+      res.status(403).json({
+        error: 'O acesso administrativo já está configurado nas variáveis de ambiente.',
+      });
+      return;
+    }
+    const existing = await db.getAdminAccount();
+    if (existing) {
+      res.status(403).json({
+        error: 'A conta de administrador já foi configurada.',
+      });
+      return;
+    }
+    const email = normalizeEmail(req.body?.email || process.env.ADMIN_EMAIL);
+    const password = typeof req.body?.password === 'string' ? req.body.password : '';
+    if (!email) {
+      res.status(400).json({ error: 'Informe um e-mail de administrador válido.' });
+      return;
+    }
+    if (password.length < 10 || password.length > 128) {
+      res.status(400).json({
+        error: 'A senha de administrador precisa ter pelo menos 10 caracteres.',
+      });
+      return;
+    }
+
+    try {
+      const claimed = await db.claimAdminAccount({
+        id: 'admin_primary',
+        email,
+        passwordHash: hashPassword(password),
+      });
+      if (!claimed) {
+        res.status(403).json({ error: 'A conta de administrador já foi configurada.' });
+        return;
+      }
+      const token = await issueSession(res, {
+        role: 'admin',
+        userId: null,
+        email,
+      });
+      res.status(201).json({ token, role: 'admin', email });
+    } catch (err) {
+      console.error('Admin bootstrap error:', err?.message || err);
+      res.status(500).json({ error: 'Erro ao configurar o administrador.' });
+    }
+  });
+
+  app.post('/api/admin/login', authRateLimiter, async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const email = normalizeEmail(req.body?.email);
+    const password = typeof req.body?.password === 'string' ? req.body.password : '';
+    if (!password) {
+      res.status(400).json({ error: 'Informe a senha de administrador.' });
+      return;
+    }
+
+    try {
+      const envPassword = process.env.ADMIN_PASSWORD?.trim() || '';
+      const envEmail = normalizeEmail(process.env.ADMIN_EMAIL || '');
+
+      if (envPassword) {
+        const emailOk = !envEmail || safeEqualStrings(email, envEmail);
+        const passOk = safeEqualStrings(password, envPassword);
+        if (!emailOk || !passOk) {
+          res.status(401).json({ error: 'Credenciais de administrador inválidas.' });
+          return;
+        }
+        const adminEmail = envEmail || email || 'admin@cabidebom.com.br';
+        const token = await issueSession(res, {
+          role: 'admin',
+          userId: null,
+          email: adminEmail,
+        });
+        res.json({ token, role: 'admin', email: adminEmail });
+        return;
+      }
+
+      const stored = await db.getAdminAccount();
+      if (!stored) {
+        res.status(409).json({
+          error: 'Configure o administrador inicial antes de fazer login.',
+          needsBootstrap: true,
+        });
+        return;
+      }
+      const emailOk = !email || safeEqualStrings(email, stored.email);
+      if (!emailOk || !verifyPassword(password, stored.passwordHash)) {
+        res.status(401).json({ error: 'Credenciais de administrador inválidas.' });
+        return;
+      }
+      const token = await issueSession(res, {
+        role: 'admin',
+        userId: null,
+        email: stored.email,
+      });
+      res.json({ token, role: 'admin', email: stored.email });
+    } catch (err) {
+      console.error('Admin login error:', err?.message || err);
+      res.status(500).json({ error: 'Erro ao validar acesso administrativo.' });
+    }
+  });
+
+  app.get('/api/admin/customers', requireAdmin, async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    try {
+      const query = String(req.query?.q ?? '').trim().slice(0, 100);
+      const [customers, allOrders] = await Promise.all([
+        db.listCustomers(query),
+        db.listAllOrders(),
+      ]);
+
+      const orderMap = new Map();
+      for (const ord of allOrders) {
+        if (!ord.customerId) continue;
+        const entry = orderMap.get(ord.customerId) || { count: 0, totalSpent: 0 };
+        entry.count += 1;
+        entry.totalSpent += Number(ord.total) || 0;
+        orderMap.set(ord.customerId, entry);
+      }
+
+      const enriched = await Promise.all(
+        customers.map(async (c) => {
+          const addresses = await db.listAddresses(c.id);
+          const defaultAddr =
+            addresses.find((a) => a.isDefault) || addresses[0] || null;
+          const stats = orderMap.get(c.id) || { count: 0, totalSpent: 0 };
+          return {
+            ...toPublicCustomer(c),
+            defaultAddress: defaultAddr,
+            addressCount: addresses.length,
+            orderCount: stats.count,
+            totalSpent: Number(stats.totalSpent.toFixed(2)),
+          };
+        })
+      );
+
+      res.json({
+        dbMode: getDatabaseMode(),
+        customers: enriched,
+      });
+    } catch (err) {
+      console.error('Admin list customers error:', err?.message || err);
+      res.status(500).json({ error: 'Erro ao carregar lista de clientes.' });
+    }
+  });
+
+  app.get('/api/admin/customers/export.csv', requireAdmin, async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    try {
+      const query = String(req.query?.q ?? '').trim().slice(0, 100);
+      const [customers, allOrders] = await Promise.all([
+        db.listCustomers(query),
+        db.listAllOrders(),
+      ]);
+
+      const orderMap = new Map();
+      for (const ord of allOrders) {
+        if (!ord.customerId) continue;
+        const entry = orderMap.get(ord.customerId) || { count: 0, totalSpent: 0 };
+        entry.count += 1;
+        entry.totalSpent += Number(ord.total) || 0;
+        orderMap.set(ord.customerId, entry);
+      }
+
+      const header = [
+        'ID',
+        'Nome completo',
+        'E-mail',
+        'Telefone/WhatsApp',
+        'CPF',
+        'CEP',
+        'Endereço',
+        'Número',
+        'Complemento',
+        'Bairro',
+        'Cidade',
+        'UF',
+        'Pedidos',
+        'Total gasto (R$)',
+        'Cadastro em',
+      ]
+        .map(escapeCsvCell)
+        .join(';');
+
+      const lines = [header];
+      for (const c of customers) {
+        const addresses = await db.listAddresses(c.id);
+        const addr = addresses.find((a) => a.isDefault) || addresses[0] || null;
+        const stats = orderMap.get(c.id) || { count: 0, totalSpent: 0 };
+        const pub = toPublicCustomer(c);
+        lines.push(
+          [
+            pub.id,
+            pub.fullName,
+            pub.email,
+            pub.phone,
+            pub.cpf,
+            addr?.cep || '',
+            addr?.street || '',
+            addr?.number || '',
+            addr?.complement || '',
+            addr?.district || '',
+            addr?.city || '',
+            addr?.state || '',
+            stats.count,
+            stats.totalSpent.toFixed(2).replace('.', ','),
+            pub.createdAt,
+          ]
+            .map(escapeCsvCell)
+            .join(';')
+        );
+      }
+
+      res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+      res.setHeader(
+        'Content-Disposition',
+        'attachment; filename="clientes-cabidebom.csv"'
+      );
+      res.send(`\uFEFF${lines.join('\r\n')}`);
+    } catch (err) {
+      console.error('Admin CSV export error:', err?.message || err);
+      res.status(500).json({ error: 'Erro ao exportar CSV.' });
+    }
+  });
+
+  app.get('/api/admin/customers/:id', requireAdmin, async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const id = cleanText(req.params.id, 40);
+    try {
+      const customer = await db.findCustomerById(id);
+      if (!customer) {
+        res.status(404).json({ error: 'Cliente não encontrado.' });
+        return;
+      }
+      const [addresses, orderList] = await Promise.all([
+        db.listAddresses(id),
+        db.listOrdersByCustomer(id),
+      ]);
+      const orders = await Promise.all(orderList.map(buildOrderSummaryAsync));
+      res.json({
+        customer: toPublicCustomer(customer),
+        addresses,
+        orders,
+      });
+    } catch (err) {
+      console.error('Admin get customer error:', err?.message || err);
+      res.status(500).json({ error: 'Erro ao consultar cliente.' });
+    }
+  });
+
+  app.put('/api/admin/customers/:id', requireAdmin, writeRateLimiter, async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const id = cleanText(req.params.id, 40);
+    const fullName = cleanText(req.body?.fullName, 120);
+    const email = normalizeEmail(req.body?.email);
+    const phone = normalizePhone(req.body?.phone);
+    const cpfCheck = normalizeAndValidateCpf(req.body?.cpf);
+
+    if (fullName.length < 3 || !email || !phone || !cpfCheck.valid) {
+      res.status(400).json({
+        error: 'Verifique nome, e-mail, telefone e CPF informados.',
+      });
+      return;
+    }
+
+    try {
+      const existing = await db.findCustomerByEmail(email);
+      if (existing && existing.id !== id) {
+        res.status(409).json({ error: 'Este e-mail já pertence a outro cliente.' });
+        return;
+      }
+      const updated = await db.updateCustomer(id, {
+        fullName,
+        email,
+        phone,
+        cpf: cpfCheck.value,
+      });
+      if (!updated) {
+        res.status(404).json({ error: 'Cliente não encontrado.' });
+        return;
+      }
+      res.json({ customer: toPublicCustomer(updated) });
+    } catch (err) {
+      console.error('Admin update customer error:', err?.message || err);
+      res.status(500).json({ error: 'Erro ao atualizar cadastro do cliente.' });
+    }
+  });
+
+  app.post('/api/admin/customers/:id/reset-token', requireAdmin, writeRateLimiter, async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const id = cleanText(req.params.id, 40);
+    try {
+      const customer = await db.findCustomerById(id);
+      if (!customer) {
+        res.status(404).json({ error: 'Cliente não encontrado.' });
+        return;
+      }
+      const rawToken = createOpaqueToken();
+      await db.createPasswordReset({
+        tokenHash: sha256Hex(rawToken),
+        customerId: customer.id,
+        expiresAt: new Date(Date.now() + RESET_TTL_MS).toISOString(),
+      });
+      res.json({
+        token: rawToken,
+        expiresInMinutes: 30,
+      });
+    } catch (err) {
+      console.error('Admin reset token error:', err?.message || err);
+      res.status(500).json({ error: 'Erro ao gerar código de redefinição.' });
+    }
+  });
+
+  // Orders & real post-delivery customer reviews (guest checkout supported; auto-linked when logged in)
+  app.post('/api/orders', writeRateLimiter, async (req, res) => {
     const code = normalizeOrderCode(req.body?.code);
     if (!code) {
       res.status(400).json({ error: 'Código de pedido inválido.' });
@@ -875,99 +1863,98 @@ async function startServer() {
       items.reduce((sum, it) => sum + it.price * it.qty, 0).toFixed(2)
     );
 
-    const store = readStore();
-    if (store.orders.some((o) => o.code === code)) {
-      res.status(409).json({ error: 'Já existe um pedido com este código.' });
-      return;
-    }
-
-    const newOrder = {
-      code,
-      firstName,
-      city,
-      items,
-      total: computedTotal,
-      createdAt: new Date().toISOString(),
-      deliveryStatus: 'pending',
-      receivedAt: null,
-    };
-
-    store.orders.unshift(newOrder);
-    if (store.orders.length > MAX_STORED_ORDERS) {
-      store.orders = store.orders.slice(0, MAX_STORED_ORDERS);
-    }
-
     try {
-      writeStore(store);
+      const existing = await db.findOrderByCode(code);
+      if (existing) {
+        res.status(409).json({ error: 'Já existe um pedido com este código.' });
+        return;
+      }
+
+      // Attach verified session customerId (never trust client-supplied customerId)
+      const session = await resolveSession(req);
+      const linkedCustomerId =
+        session && session.role === 'customer' && session.userId
+          ? session.userId
+          : null;
+
+      const created = await db.createOrder({
+        code,
+        customerId: linkedCustomerId,
+        firstName,
+        city,
+        items,
+        total: computedTotal,
+        status: 'awaiting_payment',
+        deliveryStatus: 'pending',
+        createdAt: new Date().toISOString(),
+      });
+
+      res.status(201).json({ order: await buildOrderSummaryAsync(created) });
     } catch (err) {
+      if (err?.code === 'ER_DUP_ENTRY') {
+        res.status(409).json({ error: 'Já existe um pedido com este código.' });
+        return;
+      }
       console.error('Failed to persist order:', err?.message || err);
       res.status(500).json({ error: 'Não foi possível salvar o pedido agora.' });
-      return;
     }
-
-    res.status(201).json({ order: toSafeOrderSummary(newOrder, store.reviews) });
   });
 
-  app.get('/api/orders/:code', (req, res) => {
+  app.get('/api/orders/:code', async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     const code = normalizeOrderCode(req.params.code);
     if (!code) {
       res.status(400).json({ error: 'Informe um código válido (ex: CB1234).' });
       return;
     }
-    const store = readStore();
-    const order = store.orders.find((o) => o.code === code);
-    if (!order) {
-      res.status(404).json({ error: 'Pedido não encontrado. Confira o código informado.' });
-      return;
+    try {
+      const order = await db.findOrderByCode(code);
+      if (!order) {
+        res.status(404).json({ error: 'Pedido não encontrado. Confira o código informado.' });
+        return;
+      }
+      res.json({ order: await buildOrderSummaryAsync(order) });
+    } catch (err) {
+      console.error('Get order error:', err?.message || err);
+      res.status(500).json({ error: 'Erro ao consultar pedido.' });
     }
-    res.json({ order: toSafeOrderSummary(order, store.reviews) });
   });
 
-  app.post('/api/orders/:code/confirm-delivery', writeRateLimiter, (req, res) => {
+  app.post('/api/orders/:code/confirm-delivery', writeRateLimiter, async (req, res) => {
     const code = normalizeOrderCode(req.params.code);
     if (!code) {
       res.status(400).json({ error: 'Código de pedido inválido.' });
       return;
     }
-    const store = readStore();
-    const order = store.orders.find((o) => o.code === code);
-    if (!order) {
-      res.status(404).json({ error: 'Pedido não encontrado.' });
-      return;
-    }
-    if (order.deliveryStatus !== 'received') {
-      order.deliveryStatus = 'received';
-      order.receivedAt = new Date().toISOString();
-      try {
-        writeStore(store);
-      } catch (err) {
-        console.error('Failed to confirm delivery:', err?.message || err);
-        res.status(500).json({ error: 'Não foi possível confirmar o recebimento.' });
+    try {
+      const updated = await db.confirmOrderDelivery(code);
+      if (!updated) {
+        res.status(404).json({ error: 'Pedido não encontrado.' });
         return;
       }
+      res.json({ order: await buildOrderSummaryAsync(updated) });
+    } catch (err) {
+      console.error('Failed to confirm delivery:', err?.message || err);
+      res.status(500).json({ error: 'Não foi possível confirmar o recebimento.' });
     }
-    res.json({ order: toSafeOrderSummary(order, store.reviews) });
   });
 
-  app.get('/api/reviews', (req, res) => {
+  app.get('/api/reviews', async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
-    const store = readStore();
     const productFilter = String(req.query?.productId ?? '').trim();
-    const allPublic = store.reviews
-      .slice()
-      .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
-    const filtered =
-      productFilter === 'veludo' || productFilter === 'madeira'
-        ? allPublic.filter((r) => r.productId === productFilter)
-        : allPublic;
-    res.json({
-      reviews: filtered.map(toPublicReview),
-      stats: computeReviewStats(allPublic),
-    });
+    try {
+      const { all, filtered } = await db.listReviews(productFilter);
+      res.json({
+        reviews: filtered.map(toPublicReview),
+        stats: computeReviewStats(all),
+      });
+    } catch (err) {
+      console.error('List reviews error:', err?.message || err);
+      res.status(500).json({ error: 'Erro ao carregar avaliações.' });
+    }
   });
 
-  app.post('/api/reviews', writeRateLimiter, (req, res) => {
+  app.post('/api/reviews', writeRateLimiter, async (req, res) => {
     const orderCode = normalizeOrderCode(req.body?.orderCode);
     const productId = req.body?.productId;
     const rating = Number(req.body?.rating);
@@ -998,66 +1985,61 @@ async function startServer() {
       return;
     }
 
-    const store = readStore();
-    const order = store.orders.find((o) => o.code === orderCode);
-    if (!order) {
-      res.status(404).json({ error: 'Pedido não encontrado para esta avaliação.' });
-      return;
-    }
-    if (order.deliveryStatus !== 'received') {
-      res.status(403).json({
-        error: 'Confirme o recebimento da encomenda antes de avaliar o produto.',
-      });
-      return;
-    }
-    const boughtProduct = order.items.some((it) => it.productId === productId);
-    if (!boughtProduct) {
-      res.status(403).json({
-        error: 'Este modelo não consta no pedido informado.',
-      });
-      return;
-    }
-    const alreadyReviewed = store.reviews.some(
-      (r) => r.orderCode === orderCode && r.productId === productId
-    );
-    if (alreadyReviewed) {
-      res.status(409).json({
-        error: 'Você já avaliou este produto neste pedido.',
-      });
-      return;
-    }
-
-    const review = {
-      id: `rev_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
-      orderCode,
-      productId,
-      productName: PRODUCT_NAMES[productId],
-      rating,
-      authorName,
-      city,
-      comment,
-      createdAt: new Date().toISOString(),
-      verified: true,
-    };
-
-    store.reviews.unshift(review);
-    if (store.reviews.length > MAX_STORED_REVIEWS) {
-      store.reviews = store.reviews.slice(0, MAX_STORED_REVIEWS);
-    }
-
     try {
-      writeStore(store);
+      const order = await db.findOrderByCode(orderCode);
+      if (!order) {
+        res.status(404).json({ error: 'Pedido não encontrado para esta avaliação.' });
+        return;
+      }
+      if (order.deliveryStatus !== 'received') {
+        res.status(403).json({
+          error: 'Confirme o recebimento da encomenda antes de avaliar o produto.',
+        });
+        return;
+      }
+      const boughtProduct = order.items.some((it) => it.productId === productId);
+      if (!boughtProduct) {
+        res.status(403).json({
+          error: 'Este modelo não consta no pedido informado.',
+        });
+        return;
+      }
+      const existingReviewed = await db.listReviewsByOrderCode(orderCode);
+      if (existingReviewed.includes(productId)) {
+        res.status(409).json({
+          error: 'Você já avaliou este produto neste pedido.',
+        });
+        return;
+      }
+
+      const review = await db.createReview({
+        id: `rev_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+        orderCode,
+        productId,
+        productName: PRODUCT_NAMES[productId],
+        rating,
+        authorName,
+        city,
+        comment,
+        createdAt: new Date().toISOString(),
+      });
+
+      const { all } = await db.listReviews('');
+      res.status(201).json({
+        review: toPublicReview(review),
+        order: await buildOrderSummaryAsync(order),
+        stats: computeReviewStats(all),
+      });
     } catch (err) {
+      if (err?.code === 'ER_DUP_ENTRY') {
+        res.status(409).json({
+          error: 'Você já avaliou este produto neste pedido.',
+        });
+        return;
+      }
       console.error('Failed to persist review:', err?.message || err);
       res.status(500).json({ error: 'Não foi possível publicar sua avaliação agora.' });
-      return;
     }
-
-    res.status(201).json({
-      review: toPublicReview(review),
-      order: toSafeOrderSummary(order, store.reviews),
-      stats: computeReviewStats(store.reviews),
-    });
   });
 
   // Melhor Envio OAuth2 routes (credentials & tokens strictly server-side)
@@ -1286,13 +2268,382 @@ async function startServer() {
     }
   );
 
+  app.post('/api/melhorenvio/calculate', writeRateLimiter, async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    if (!isAllowedMutationOrigin(req, allowedOrigins)) {
+      res.status(403).json({ error: 'Origem não autorizada.' });
+      return;
+    }
+    const cookies = parseCookies(req.headers.cookie);
+    const session = getMelhorEnvioSession(cookies[MELHOR_ENVIO_SESSION_COOKIE]);
+    if (!session) {
+      res.status(401).json({
+        error: 'Conecte sua conta do Melhor Envio primeiro para cotar o frete.',
+      });
+      return;
+    }
+
+    const fromCep = normalizeCep(req.body?.fromPostalCode);
+    const toCep = normalizeCep(req.body?.toPostalCode);
+    const width = Number(req.body?.width);
+    const height = Number(req.body?.height);
+    const length = Number(req.body?.length);
+    const weight = Number(req.body?.weight);
+    const insuranceValue = Number(req.body?.insuranceValue ?? 89.9);
+    const quantity = Number(req.body?.quantity ?? 1);
+
+    if (!fromCep || !toCep) {
+      res.status(400).json({ error: 'Informe CEPs de origem e destino válidos (8 dígitos).' });
+      return;
+    }
+    if (
+      !Number.isFinite(width) || width < 1 || width > 200 ||
+      !Number.isFinite(height) || height < 1 || height > 200 ||
+      !Number.isFinite(length) || length < 1 || length > 200 ||
+      !Number.isFinite(weight) || weight < 0.05 || weight > 100 ||
+      !Number.isFinite(insuranceValue) || insuranceValue < 1 || insuranceValue > 50000 ||
+      !Number.isInteger(quantity) || quantity < 1 || quantity > 50
+    ) {
+      res.status(400).json({ error: 'Verifique as dimensões, peso, quantidade e valor do pacote.' });
+      return;
+    }
+
+    try {
+      const result = await callMelhorEnvioApi(
+        session,
+        '/api/v2/me/shipment/calculate',
+        'POST',
+        {
+          from: { postal_code: fromCep },
+          to: { postal_code: toCep },
+          products: [
+            {
+              id: 'cabidebom-kit',
+              width,
+              height,
+              length,
+              weight,
+              insurance_value: Number(insuranceValue.toFixed(2)),
+              quantity,
+            },
+          ],
+        }
+      );
+
+      if (!result.ok || !Array.isArray(result.data)) {
+        res.status(result.status >= 400 && result.status < 500 ? result.status : 500).json({
+          error: extractMelhorEnvioError(
+            result.data,
+            'Não foi possível calcular o frete no Melhor Envio.'
+          ),
+        });
+        return;
+      }
+
+      const quotes = result.data.map((q) => ({
+        id: Number(q?.id),
+        name: sanitizeText(q?.name, 60),
+        company: sanitizeText(q?.company?.name, 60),
+        price: q?.custom_price ?? q?.price ?? null,
+        deliveryTime: Number(q?.custom_delivery_time ?? q?.delivery_time) || null,
+        error: typeof q?.error === 'string' ? sanitizeText(q.error, 140) : null,
+      }));
+
+      res.json({ sandbox: session.sandbox, quotes });
+    } catch (err) {
+      console.error('Melhor Envio calculate error:', err?.message || 'failed');
+      res.status(500).json({
+        error: 'Erro de comunicação ao calcular o frete no Melhor Envio.',
+      });
+    }
+  });
+
+  app.post('/api/melhorenvio/cart', writeRateLimiter, async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    if (!isAllowedMutationOrigin(req, allowedOrigins)) {
+      res.status(403).json({ error: 'Origem não autorizada.' });
+      return;
+    }
+    const cookies = parseCookies(req.headers.cookie);
+    const session = getMelhorEnvioSession(cookies[MELHOR_ENVIO_SESSION_COOKIE]);
+    if (!session) {
+      res.status(401).json({
+        error: 'Conecte sua conta do Melhor Envio primeiro.',
+      });
+      return;
+    }
+
+    const service = Number(req.body?.service);
+    if (!Number.isInteger(service) || service <= 0) {
+      res.status(400).json({ error: 'Escolha um serviço de frete válido na cotação.' });
+      return;
+    }
+
+    const parseParty = (raw) => {
+      const name = sanitizeText(raw?.name, 80);
+      const phone = normalizePhoneDigits(raw?.phone);
+      const email = sanitizeText(raw?.email, 100);
+      const doc = normalizeDocumentDigits(raw?.document);
+      const address = sanitizeText(raw?.address, 120);
+      const number = sanitizeText(raw?.number, 20);
+      const complement = sanitizeText(raw?.complement, 60);
+      const district = sanitizeText(raw?.district, 80);
+      const city = sanitizeText(raw?.city, 80);
+      const stateAbbr = sanitizeText(raw?.stateAbbr, 2).toUpperCase();
+      const postalCode = normalizeCep(raw?.postalCode);
+      if (!name || !phone || !email || !doc || !address || !number || !district || !city || stateAbbr.length !== 2 || !postalCode) {
+        return null;
+      }
+      const isCnpj = doc.length === 14;
+      return {
+        name,
+        phone,
+        email,
+        document: isCnpj ? '' : doc,
+        company_document: isCnpj ? doc : '',
+        address,
+        number,
+        complement,
+        district,
+        city,
+        state_abbr: stateAbbr,
+        postal_code: postalCode,
+      };
+    };
+
+    const from = parseParty(req.body?.from);
+    const to = parseParty(req.body?.to);
+    if (!from || !to) {
+      res.status(400).json({
+        error: 'Preencha todos os campos obrigatórios de remetente e destinatário (incluindo CPF/CNPJ, telefone, e-mail, endereço, UF e CEP).',
+      });
+      return;
+    }
+
+    const width = Number(req.body?.volume?.width);
+    const height = Number(req.body?.volume?.height);
+    const length = Number(req.body?.volume?.length);
+    const weight = Number(req.body?.volume?.weight);
+    const productName = sanitizeText(req.body?.product?.name, 80) || 'Kit Cabides CABIDE BOM';
+    const productQty = Number(req.body?.product?.quantity ?? 1);
+    const unitValue = Number(req.body?.product?.unitaryValue ?? 89.9);
+
+    if (
+      !Number.isFinite(width) || width < 1 || width > 200 ||
+      !Number.isFinite(height) || height < 1 || height > 200 ||
+      !Number.isFinite(length) || length < 1 || length > 200 ||
+      !Number.isFinite(weight) || weight < 0.05 || weight > 100 ||
+      !Number.isInteger(productQty) || productQty < 1 || productQty > 50 ||
+      !Number.isFinite(unitValue) || unitValue < 1 || unitValue > 50000
+    ) {
+      res.status(400).json({ error: 'Dados do produto ou volume inválidos.' });
+      return;
+    }
+
+    const insuranceValue = Number((productQty * unitValue).toFixed(2));
+    const payload = {
+      service,
+      from,
+      to,
+      products: [
+        {
+          name: productName,
+          quantity: productQty,
+          unitary_value: Number(unitValue.toFixed(2)),
+        },
+      ],
+      volumes: [
+        {
+          height,
+          width,
+          length,
+          weight,
+        },
+      ],
+      options: {
+        insurance_value: insuranceValue,
+        receipt: false,
+        own_hand: false,
+        collect: false,
+        reverse: false,
+        non_commercial: true,
+      },
+    };
+
+    try {
+      const result = await callMelhorEnvioApi(
+        session,
+        '/api/v2/me/cart',
+        'POST',
+        payload
+      );
+      if (!result.ok || !result.data?.id) {
+        res.status(result.status >= 400 && result.status < 500 ? result.status : 500).json({
+          error: extractMelhorEnvioError(
+            result.data,
+            'Não foi possível adicionar o envio ao carrinho do Melhor Envio.'
+          ),
+        });
+        return;
+      }
+
+      res.status(201).json({
+        order: {
+          id: String(result.data.id),
+          protocol: sanitizeText(result.data.protocol, 60),
+          status: sanitizeText(result.data.status, 40),
+          price: result.data.price ?? null,
+        },
+      });
+    } catch (err) {
+      console.error('Melhor Envio cart error:', err?.message || 'failed');
+      res.status(500).json({
+        error: 'Erro de comunicação ao adicionar o envio ao carrinho.',
+      });
+    }
+  });
+
+  app.post('/api/melhorenvio/checkout', writeRateLimiter, async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    if (!isAllowedMutationOrigin(req, allowedOrigins)) {
+      res.status(403).json({ error: 'Origem não autorizada.' });
+      return;
+    }
+    const cookies = parseCookies(req.headers.cookie);
+    const session = getMelhorEnvioSession(cookies[MELHOR_ENVIO_SESSION_COOKIE]);
+    if (!session) {
+      res.status(401).json({ error: 'Conecte sua conta do Melhor Envio primeiro.' });
+      return;
+    }
+    const orderId = String(req.body?.orderId ?? '').trim();
+    if (!isValidOrderUuid(orderId)) {
+      res.status(400).json({ error: 'ID de envio inválido.' });
+      return;
+    }
+    try {
+      const result = await callMelhorEnvioApi(
+        session,
+        '/api/v2/me/shipment/checkout',
+        'POST',
+        { orders: [orderId] }
+      );
+      if (!result.ok) {
+        res.status(result.status >= 400 && result.status < 500 ? result.status : 500).json({
+          error: extractMelhorEnvioError(
+            result.data,
+            'Não foi possível concluir a compra do frete no Melhor Envio.'
+          ),
+        });
+        return;
+      }
+      res.json({
+        ok: true,
+        orderId,
+        status: sanitizeText(result.data?.purchase?.status, 40) || 'paid',
+      });
+    } catch (err) {
+      console.error('Melhor Envio checkout error:', err?.message || 'failed');
+      res.status(500).json({ error: 'Erro de comunicação no checkout do Melhor Envio.' });
+    }
+  });
+
+  app.post('/api/melhorenvio/generate', writeRateLimiter, async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    if (!isAllowedMutationOrigin(req, allowedOrigins)) {
+      res.status(403).json({ error: 'Origem não autorizada.' });
+      return;
+    }
+    const cookies = parseCookies(req.headers.cookie);
+    const session = getMelhorEnvioSession(cookies[MELHOR_ENVIO_SESSION_COOKIE]);
+    if (!session) {
+      res.status(401).json({ error: 'Conecte sua conta do Melhor Envio primeiro.' });
+      return;
+    }
+    const orderId = String(req.body?.orderId ?? '').trim();
+    if (!isValidOrderUuid(orderId)) {
+      res.status(400).json({ error: 'ID de envio inválido.' });
+      return;
+    }
+    try {
+      const result = await callMelhorEnvioApi(
+        session,
+        '/api/v2/me/shipment/generate',
+        'POST',
+        { orders: [orderId] }
+      );
+      if (!result.ok) {
+        res.status(result.status >= 400 && result.status < 500 ? result.status : 500).json({
+          error: extractMelhorEnvioError(
+            result.data,
+            'Não foi possível gerar a etiqueta no Melhor Envio.'
+          ),
+        });
+        return;
+      }
+      const orderInfo = result.data?.[orderId] ?? null;
+      if (orderInfo && orderInfo.status === false) {
+        res.status(400).json({
+          error: sanitizeText(
+            orderInfo.message,
+            'Não foi possível gerar esta etiqueta agora (aguarde a aprovação do pagamento no Sandbox).'
+          ),
+        });
+        return;
+      }
+      res.json({
+        ok: true,
+        orderId,
+        message: sanitizeText(orderInfo?.message, 180) || 'Etiqueta gerada com sucesso.',
+      });
+    } catch (err) {
+      console.error('Melhor Envio generate error:', err?.message || 'failed');
+      res.status(500).json({ error: 'Erro de comunicação ao gerar a etiqueta.' });
+    }
+  });
+
+  app.post('/api/melhorenvio/print', writeRateLimiter, async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    if (!isAllowedMutationOrigin(req, allowedOrigins)) {
+      res.status(403).json({ error: 'Origem não autorizada.' });
+      return;
+    }
+    const cookies = parseCookies(req.headers.cookie);
+    const session = getMelhorEnvioSession(cookies[MELHOR_ENVIO_SESSION_COOKIE]);
+    if (!session) {
+      res.status(401).json({ error: 'Conecte sua conta do Melhor Envio primeiro.' });
+      return;
+    }
+    const orderId = String(req.body?.orderId ?? '').trim();
+    if (!isValidOrderUuid(orderId)) {
+      res.status(400).json({ error: 'ID de envio inválido.' });
+      return;
+    }
+    try {
+      const result = await callMelhorEnvioApi(
+        session,
+        '/api/v2/me/shipment/print',
+        'POST',
+        { mode: 'private', orders: [orderId] }
+      );
+      const printUrl = sanitizeHttpsUrl(result.data?.url);
+      if (!result.ok || !printUrl) {
+        res.status(result.status >= 400 && result.status < 500 ? result.status : 500).json({
+          error: extractMelhorEnvioError(
+            result.data,
+            'Não foi possível obter o link de impressão da etiqueta.'
+          ),
+        });
+        return;
+      }
+      res.json({ ok: true, url: printUrl });
+    } catch (err) {
+      console.error('Melhor Envio print error:', err?.message || 'failed');
+      res.status(500).json({ error: 'Erro de comunicação ao gerar link de impressão.' });
+    }
+  });
+
   app.post('/api/melhorenvio/disconnect', (req, res) => {
-    const origin = req.headers.origin;
-    const expectedOrigin = getMelhorEnvioExpectedOrigin();
-    const isAllowed =
-      Boolean(origin) &&
-      (origin === expectedOrigin || allowedOrigins.has(origin.replace(/\/+$/, '')));
-    if (!isAllowed) {
+    if (!isAllowedMutationOrigin(req, allowedOrigins)) {
       res.status(403).json({ error: 'Origem não autorizada.' });
       return;
     }
