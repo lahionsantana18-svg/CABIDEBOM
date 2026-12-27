@@ -8,6 +8,7 @@ import {
 } from '@google/genai';
 import express from 'express';
 import helmet from 'helmet';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -303,6 +304,221 @@ const MAX_SEARCHES_PER_SESSION = 12;
 const MAX_TEXT_MESSAGES_PER_SESSION = 40;
 const activeVoiceByIp = new Map();
 
+// Melhor Envio OAuth2 helpers (strictly server-side tokens + browser-bound single-use CSRF state)
+const MELHOR_ENVIO_CALLBACK_PATH = '/api/melhorenvio/callback';
+const MELHOR_ENVIO_STATE_COOKIE = 'melhorenvio_oauth_nonce';
+const MELHOR_ENVIO_SESSION_COOKIE = 'melhorenvio_session';
+const MELHOR_ENVIO_STATE_TTL_MS = 10 * 60 * 1000;
+const MELHOR_ENVIO_MAX_STATES = 500;
+const MELHOR_ENVIO_MAX_SESSIONS = 100;
+const MELHOR_ENVIO_DEFAULT_REDIRECT_URI =
+  'https://cabidebom.com.br/api/melhorenvio/callback';
+const MELHOR_ENVIO_DEFAULT_SCOPES = 'shipping-calculate shipping-tracking';
+
+const globalOAuthStore = globalThis;
+const mePendingStates = (globalOAuthStore.__melhorEnvioPendingStates ??=
+  new Map());
+const meSessions = (globalOAuthStore.__melhorEnvioSessions ??= new Map());
+
+function isMelhorEnvioSandbox() {
+  return String(process.env.MELHOR_ENVIO_SANDBOX ?? '')
+    .trim()
+    .toLowerCase() === 'true';
+}
+
+function getMelhorEnvioBaseUrl() {
+  return isMelhorEnvioSandbox()
+    ? 'https://sandbox.melhorenvio.com.br'
+    : 'https://www.melhorenvio.com.br';
+}
+
+function getMelhorEnvioRedirectUri() {
+  const explicit = String(process.env.MELHOR_ENVIO_REDIRECT_URI ?? '').trim();
+  if (explicit) {
+    try {
+      const parsed = new URL(explicit);
+      const isSafeLocal =
+        !isProd &&
+        (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1');
+      if (parsed.protocol === 'https:' || isSafeLocal) {
+        return parsed.toString();
+      }
+    } catch {
+      // Fall through to APP_URL / canonical default
+    }
+  }
+  const appUrl = String(process.env.APP_URL ?? '')
+    .trim()
+    .replace(/\/+$/, '');
+  if (appUrl) {
+    try {
+      const parsed = new URL(appUrl);
+      if (parsed.protocol === 'https:' || !isProd) {
+        return `${parsed.origin}${MELHOR_ENVIO_CALLBACK_PATH}`;
+      }
+    } catch {
+      // Fall through to canonical default
+    }
+  }
+  return MELHOR_ENVIO_DEFAULT_REDIRECT_URI;
+}
+
+function getMelhorEnvioExpectedOrigin() {
+  try {
+    return new URL(getMelhorEnvioRedirectUri()).origin;
+  } catch {
+    return 'https://cabidebom.com.br';
+  }
+}
+
+function getMelhorEnvioUserAgent() {
+  const raw = String(process.env.MELHOR_ENVIO_USER_AGENT ?? '').trim();
+  return raw ? raw.slice(0, 120) : 'CABIDE BOM (contato@cabidebom.com.br)';
+}
+
+function sha256Hex(value) {
+  return crypto.createHash('sha256').update(value, 'utf8').digest('hex');
+}
+
+function parseCookies(cookieHeader) {
+  const result = Object.create(null);
+  if (typeof cookieHeader !== 'string' || !cookieHeader) return result;
+  for (const part of cookieHeader.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx <= 0) continue;
+    const key = part.slice(0, idx).trim();
+    const rawVal = part.slice(idx + 1).trim();
+    if (!key) continue;
+    try {
+      result[key] = decodeURIComponent(rawVal);
+    } catch {
+      result[key] = rawVal;
+    }
+  }
+  return result;
+}
+
+function createMelhorEnvioOAuthState() {
+  const now = Date.now();
+  for (const [key, entry] of mePendingStates.entries()) {
+    if (entry.expiresAt <= now) mePendingStates.delete(key);
+  }
+  while (mePendingStates.size >= MELHOR_ENVIO_MAX_STATES) {
+    const oldestKey = mePendingStates.keys().next().value;
+    if (!oldestKey) break;
+    mePendingStates.delete(oldestKey);
+  }
+  const state = crypto.randomBytes(32).toString('hex');
+  const nonce = crypto.randomBytes(32).toString('hex');
+  mePendingStates.set(state, {
+    nonceHash: sha256Hex(nonce),
+    expiresAt: now + MELHOR_ENVIO_STATE_TTL_MS,
+  });
+  return { state, nonce };
+}
+
+function consumeMelhorEnvioOAuthState(incomingState, cookieNonce) {
+  if (
+    typeof incomingState !== 'string' ||
+    typeof cookieNonce !== 'string' ||
+    !incomingState ||
+    !cookieNonce
+  ) {
+    return false;
+  }
+  const entry = mePendingStates.get(incomingState);
+  if (!entry) return false;
+  mePendingStates.delete(incomingState); // Single-use
+  if (entry.expiresAt <= Date.now()) return false;
+
+  const expectedBuf = Buffer.from(entry.nonceHash, 'utf8');
+  const actualBuf = Buffer.from(sha256Hex(cookieNonce), 'utf8');
+  return (
+    expectedBuf.length === actualBuf.length &&
+    crypto.timingSafeEqual(expectedBuf, actualBuf)
+  );
+}
+
+function saveMelhorEnvioSession(sessionId, tokenPayload) {
+  const now = Date.now();
+  for (const [key, entry] of meSessions.entries()) {
+    if (entry.expiresAt <= now) meSessions.delete(key);
+  }
+  while (meSessions.size >= MELHOR_ENVIO_MAX_SESSIONS) {
+    const oldestKey = meSessions.keys().next().value;
+    if (!oldestKey) break;
+    meSessions.delete(oldestKey);
+  }
+  const expiresInSec = Number(tokenPayload.expires_in);
+  const ttlMs =
+    Number.isFinite(expiresInSec) && expiresInSec > 0
+      ? Math.min(expiresInSec, 365 * 24 * 60 * 60) * 1000
+      : 30 * 24 * 60 * 60 * 1000;
+
+  meSessions.set(sessionId, {
+    accessToken: tokenPayload.access_token,
+    refreshToken:
+      typeof tokenPayload.refresh_token === 'string'
+        ? tokenPayload.refresh_token
+        : null,
+    tokenType:
+      typeof tokenPayload.token_type === 'string'
+        ? tokenPayload.token_type
+        : 'Bearer',
+    expiresAt: now + ttlMs,
+    sandbox: isMelhorEnvioSandbox(),
+  });
+}
+
+function getMelhorEnvioSession(sessionId) {
+  if (typeof sessionId !== 'string' || !sessionId) return null;
+  const entry = meSessions.get(sessionId);
+  if (!entry) return null;
+  if (entry.expiresAt <= Date.now()) {
+    meSessions.delete(sessionId);
+    return null;
+  }
+  return entry;
+}
+
+function renderMelhorEnvioCallbackHtml(success, message, scriptNonce) {
+  const payload = success
+    ? { type: 'OAUTH_AUTH_SUCCESS', provider: 'melhorenvio' }
+    : { type: 'OAUTH_AUTH_ERROR', provider: 'melhorenvio', error: message };
+  const safeJson = JSON.stringify(payload).replace(/</g, '\\u003c');
+  const safeText = String(message ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+  const heading = success
+    ? 'Melhor Envio conectado'
+    : 'Não foi possível concluir a autorização';
+
+  return `<!doctype html>
+<html lang="pt-BR">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>CABIDE BOM — Melhor Envio</title>
+  </head>
+  <body style="font-family:system-ui,-apple-system,sans-serif;background:#f6f5f2;color:#141413;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;padding:24px;">
+    <main style="max-width:440px;width:100%;background:#fff;border:1px solid rgba(20,20,19,.12);border-radius:12px;padding:28px;box-sizing:border-box;">
+      <h1 style="font-size:20px;margin:0 0 10px;">${heading}</h1>
+      <p style="font-size:14.5px;line-height:1.5;color:#54524d;margin:0;">${safeText}</p>
+    </main>
+    <script nonce="${scriptNonce}">
+      (function () {
+        var msg = ${safeJson};
+        if (window.opener && window.location.origin) {
+          window.opener.postMessage(msg, window.location.origin);
+          window.close();
+        }
+      })();
+    </script>
+  </body>
+</html>`;
+}
+
 // Persistent JSON storage for real orders and post-delivery customer reviews (no fake data)
 const dataDir = path.resolve(__dirname, 'data');
 const storeFilePath = path.resolve(dataDir, 'store.json');
@@ -467,12 +683,27 @@ async function startServer() {
             useDefaults: false,
             directives: {
               defaultSrc: ["'self'"],
-              scriptSrc: ["'self'"],
+              scriptSrc: ["'self'", 'https://www.googletagmanager.com'],
               styleSrc: ["'self'", "'unsafe-inline'"],
-              imgSrc: ["'self'", 'data:', 'blob:'],
+              imgSrc: [
+                "'self'",
+                'data:',
+                'blob:',
+                'https://www.google-analytics.com',
+                'https://*.google-analytics.com',
+                'https://*.googletagmanager.com',
+              ],
               mediaSrc: ["'self'", 'blob:'],
               fontSrc: ["'self'", 'data:'],
-              connectSrc: ["'self'", 'ws:', 'wss:'],
+              connectSrc: [
+                "'self'",
+                'ws:',
+                'wss:',
+                'https://www.google-analytics.com',
+                'https://*.google-analytics.com',
+                'https://*.analytics.google.com',
+                'https://*.googletagmanager.com',
+              ],
               objectSrc: ["'none'"],
               baseUri: ["'self'"],
               formAction: ["'self'"],
@@ -827,6 +1058,249 @@ async function startServer() {
       order: toSafeOrderSummary(order, store.reviews),
       stats: computeReviewStats(store.reviews),
     });
+  });
+
+  // Melhor Envio OAuth2 routes (credentials & tokens strictly server-side)
+  const meCookieBase = {
+    httpOnly: true,
+    secure: true,
+    sameSite: 'none',
+    path: '/',
+  };
+  const meStateCookieBase = {
+    httpOnly: true,
+    secure: true,
+    sameSite: 'none',
+    path: MELHOR_ENVIO_CALLBACK_PATH,
+  };
+
+  app.get('/api/melhorenvio/status', (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const cookies = parseCookies(req.headers.cookie);
+    const session = getMelhorEnvioSession(cookies[MELHOR_ENVIO_SESSION_COOKIE]);
+    const configured = Boolean(
+      process.env.MELHOR_ENVIO_CLIENT_ID?.trim() &&
+        process.env.MELHOR_ENVIO_CLIENT_SECRET?.trim()
+    );
+    res.json({
+      configured,
+      connected: Boolean(session),
+      sandbox: isMelhorEnvioSandbox(),
+      redirectUri: getMelhorEnvioRedirectUri(),
+      expiresAt: session ? new Date(session.expiresAt).toISOString() : null,
+    });
+  });
+
+  app.get('/api/melhorenvio/auth-url', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const clientId = String(process.env.MELHOR_ENVIO_CLIENT_ID ?? '').trim();
+    if (!clientId) {
+      res.status(400).json({
+        error:
+          'MELHOR_ENVIO_CLIENT_ID não está configurado nas variáveis de ambiente do servidor.',
+      });
+      return;
+    }
+
+    const { state, nonce } = createMelhorEnvioOAuthState();
+    res.cookie(MELHOR_ENVIO_STATE_COOKIE, nonce, {
+      ...meStateCookieBase,
+      maxAge: MELHOR_ENVIO_STATE_TTL_MS,
+    });
+
+    const scope =
+      String(process.env.MELHOR_ENVIO_SCOPES ?? '').trim() ||
+      MELHOR_ENVIO_DEFAULT_SCOPES;
+
+    const params = new URLSearchParams({
+      client_id: clientId,
+      redirect_uri: getMelhorEnvioRedirectUri(),
+      response_type: 'code',
+      scope,
+      state,
+    });
+
+    res.json({
+      url: `${getMelhorEnvioBaseUrl()}/oauth/authorize?${params.toString()}`,
+    });
+  });
+
+  app.get(
+    [MELHOR_ENVIO_CALLBACK_PATH, `${MELHOR_ENVIO_CALLBACK_PATH}/`],
+    async (req, res) => {
+      const scriptNonce = crypto.randomBytes(16).toString('base64');
+      res.setHeader('Cache-Control', 'no-store');
+      res.setHeader('Referrer-Policy', 'no-referrer');
+      res.setHeader(
+        'Content-Security-Policy',
+        `default-src 'none'; script-src 'nonce-${scriptNonce}'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'`
+      );
+
+      const errorParam =
+        typeof req.query.error === 'string' ? req.query.error.trim() : '';
+      const code =
+        typeof req.query.code === 'string' ? req.query.code.trim() : '';
+      const state =
+        typeof req.query.state === 'string' ? req.query.state.trim() : '';
+      const cookies = parseCookies(req.headers.cookie);
+      const stateNonce = cookies[MELHOR_ENVIO_STATE_COOKIE];
+
+      res.clearCookie(MELHOR_ENVIO_STATE_COOKIE, meStateCookieBase);
+
+      if (errorParam) {
+        res
+          .status(400)
+          .type('html')
+          .send(
+            renderMelhorEnvioCallbackHtml(
+              false,
+              'A autorização foi negada ou cancelada no Melhor Envio.',
+              scriptNonce
+            )
+          );
+        return;
+      }
+
+      if (!code || code.length > 4096) {
+        res
+          .status(400)
+          .type('html')
+          .send(
+            renderMelhorEnvioCallbackHtml(
+              false,
+              'Código de autorização ausente ou inválido.',
+              scriptNonce
+            )
+          );
+        return;
+      }
+
+      if (!consumeMelhorEnvioOAuthState(state, stateNonce)) {
+        res
+          .status(400)
+          .type('html')
+          .send(
+            renderMelhorEnvioCallbackHtml(
+              false,
+              'Estado de segurança (CSRF) inválido ou expirado. Inicie a autorização novamente pela loja.',
+              scriptNonce
+            )
+          );
+        return;
+      }
+
+      const clientId = String(process.env.MELHOR_ENVIO_CLIENT_ID ?? '').trim();
+      const clientSecret = String(
+        process.env.MELHOR_ENVIO_CLIENT_SECRET ?? ''
+      ).trim();
+
+      if (!clientId || !clientSecret) {
+        res
+          .status(500)
+          .type('html')
+          .send(
+            renderMelhorEnvioCallbackHtml(
+              false,
+              'Credenciais MELHOR_ENVIO_CLIENT_ID / MELHOR_ENVIO_CLIENT_SECRET não configuradas no servidor.',
+              scriptNonce
+            )
+          );
+        return;
+      }
+
+      try {
+        const tokenResp = await fetch(`${getMelhorEnvioBaseUrl()}/oauth/token`, {
+          method: 'POST',
+          headers: {
+            Accept: 'application/json',
+            'Content-Type': 'application/json',
+            'User-Agent': getMelhorEnvioUserAgent(),
+          },
+          body: JSON.stringify({
+            grant_type: 'authorization_code',
+            client_id: clientId,
+            client_secret: clientSecret,
+            redirect_uri: getMelhorEnvioRedirectUri(),
+            code,
+          }),
+          signal: AbortSignal.timeout(12_000),
+        });
+
+        const tokenData = await tokenResp.json().catch(() => ({}));
+        if (
+          !tokenResp.ok ||
+          typeof tokenData?.access_token !== 'string' ||
+          !tokenData.access_token
+        ) {
+          console.error(
+            'Melhor Envio token exchange failed with HTTP',
+            tokenResp.status
+          );
+          res
+            .status(500)
+            .type('html')
+            .send(
+              renderMelhorEnvioCallbackHtml(
+                false,
+                'Não foi possível validar o código com o Melhor Envio. Confira as credenciais e a URL de callback cadastrada.',
+                scriptNonce
+              )
+            );
+          return;
+        }
+
+        const sessionId = crypto.randomBytes(32).toString('hex');
+        saveMelhorEnvioSession(sessionId, tokenData);
+        res.cookie(MELHOR_ENVIO_SESSION_COOKIE, sessionId, {
+          ...meCookieBase,
+          maxAge: 30 * 24 * 60 * 60 * 1000,
+        });
+
+        res
+          .status(200)
+          .type('html')
+          .send(
+            renderMelhorEnvioCallbackHtml(
+              true,
+              'Autorização concluída com segurança. Os tokens ficaram armazenados apenas no servidor. Você pode fechar esta janela.',
+              scriptNonce
+            )
+          );
+      } catch (err) {
+        console.error(
+          'Melhor Envio OAuth callback error:',
+          err?.message || 'request_failed'
+        );
+        // Never return 502/503/504 here (reverse proxies intercept them)
+        res
+          .status(500)
+          .type('html')
+          .send(
+            renderMelhorEnvioCallbackHtml(
+              false,
+              'Erro de comunicação ao concluir a autorização com o Melhor Envio. Tente novamente.',
+              scriptNonce
+            )
+          );
+      }
+    }
+  );
+
+  app.post('/api/melhorenvio/disconnect', (req, res) => {
+    const origin = req.headers.origin;
+    const expectedOrigin = getMelhorEnvioExpectedOrigin();
+    const isAllowed =
+      Boolean(origin) &&
+      (origin === expectedOrigin || allowedOrigins.has(origin.replace(/\/+$/, '')));
+    if (!isAllowed) {
+      res.status(403).json({ error: 'Origem não autorizada.' });
+      return;
+    }
+    const cookies = parseCookies(req.headers.cookie);
+    const sid = cookies[MELHOR_ENVIO_SESSION_COOKIE];
+    if (sid) meSessions.delete(sid);
+    res.clearCookie(MELHOR_ENVIO_SESSION_COOKIE, meCookieBase);
+    res.json({ ok: true });
   });
 
   app.use('/api', (_req, res) => {
