@@ -99,9 +99,9 @@ Informações oficiais da CABIDE BOM (use exatamente estes dados para dúvidas s
      • Kit 50 unidades: R$ 369,90 (frete grátis)
 
 3. Frete e entrega:
-   - Frete grátis para pedidos a partir de R$ 149,00.
-   - Abaixo de R$ 149,00, frete fixo de R$ 18,90.
+   - Frete grátis para QUALQUER valor em todo o Brasil, sem pedido mínimo.
    - Envio imediato após confirmação do pagamento.
+   - Após confirmar o recebimento da encomenda em "Meus pedidos", o cliente pode avaliar o produto comprado.
 
 4. Pagamento:
    - Pix instantâneo direto para o CNPJ 66.336.797/0001-00 (QR Code e Copia e Cola gerados automaticamente na sacola).
@@ -303,11 +303,154 @@ const MAX_SEARCHES_PER_SESSION = 12;
 const MAX_TEXT_MESSAGES_PER_SESSION = 40;
 const activeVoiceByIp = new Map();
 
+// Persistent JSON storage for real orders and post-delivery customer reviews (no fake data)
+const dataDir = path.resolve(__dirname, 'data');
+const storeFilePath = path.resolve(dataDir, 'store.json');
+const MAX_STORED_ORDERS = 500;
+const MAX_STORED_REVIEWS = 500;
+const ORDER_CODE_RE = /^CB\d{4,6}$/;
+const PRODUCT_NAMES = {
+  veludo: 'Cabide de Veludo Preto',
+  madeira: 'Cabide de Madeira Natural',
+};
+
+function createEmptyStore() {
+  return { orders: [], reviews: [] };
+}
+
+function readStore() {
+  try {
+    if (!storeFilePath.startsWith(dataDir + path.sep)) {
+      return createEmptyStore();
+    }
+    if (!fs.existsSync(storeFilePath)) {
+      return createEmptyStore();
+    }
+    const raw = fs.readFileSync(storeFilePath, 'utf8');
+    const parsed = JSON.parse(raw);
+    return {
+      orders: Array.isArray(parsed?.orders) ? parsed.orders : [],
+      reviews: Array.isArray(parsed?.reviews) ? parsed.reviews : [],
+    };
+  } catch (err) {
+    console.error('Failed to read store.json:', err?.message || err);
+    return createEmptyStore();
+  }
+}
+
+function writeStore(data) {
+  if (!storeFilePath.startsWith(dataDir + path.sep)) {
+    throw new Error('Invalid store file path');
+  }
+  fs.mkdirSync(dataDir, { recursive: true });
+  const tmpPath = `${storeFilePath}.tmp`;
+  fs.writeFileSync(tmpPath, JSON.stringify(data, null, 2), 'utf8');
+  fs.renameSync(tmpPath, storeFilePath);
+}
+
+function sanitizeText(raw, maxLen) {
+  if (typeof raw !== 'string') return '';
+  return raw
+    .replace(/[\u0000-\u001F\u007F]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, maxLen);
+}
+
+function normalizeOrderCode(raw) {
+  const code = String(raw ?? '')
+    .trim()
+    .replace(/^#/, '')
+    .toUpperCase();
+  return ORDER_CODE_RE.test(code) ? code : '';
+}
+
+function toSafeOrderSummary(order, reviews) {
+  const reviewedProductIds = Array.from(
+    new Set(
+      reviews
+        .filter((r) => r.orderCode === order.code)
+        .map((r) => r.productId)
+    )
+  );
+  return {
+    code: order.code,
+    firstName: order.firstName,
+    city: order.city,
+    items: order.items,
+    total: order.total,
+    createdAt: order.createdAt,
+    deliveryStatus: order.deliveryStatus,
+    receivedAt: order.receivedAt ?? null,
+    reviewedProductIds,
+  };
+}
+
+function toPublicReview(review) {
+  return {
+    id: review.id,
+    productId: review.productId,
+    productName: PRODUCT_NAMES[review.productId] || review.productName,
+    rating: review.rating,
+    authorName: review.authorName,
+    city: review.city,
+    comment: review.comment,
+    createdAt: review.createdAt,
+    verified: true,
+  };
+}
+
+function computeReviewStats(reviews) {
+  const distribution = { 1: 0, 2: 0, 3: 0, 4: 0, 5: 0 };
+  let sum = 0;
+  const byProduct = {
+    veludo: { count: 0, sum: 0, average: 0 },
+    madeira: { count: 0, sum: 0, average: 0 },
+  };
+
+  for (const r of reviews) {
+    const rating = Math.min(5, Math.max(1, Number(r.rating) || 0));
+    if (rating < 1) continue;
+    distribution[rating] += 1;
+    sum += rating;
+    if (r.productId === 'veludo' || r.productId === 'madeira') {
+      byProduct[r.productId].count += 1;
+      byProduct[r.productId].sum += rating;
+    }
+  }
+
+  const count = reviews.length;
+  const average = count > 0 ? Number((sum / count).toFixed(1)) : 0;
+
+  return {
+    count,
+    average,
+    distribution,
+    byProduct: {
+      veludo: {
+        count: byProduct.veludo.count,
+        average:
+          byProduct.veludo.count > 0
+            ? Number((byProduct.veludo.sum / byProduct.veludo.count).toFixed(1))
+            : 0,
+      },
+      madeira: {
+        count: byProduct.madeira.count,
+        average:
+          byProduct.madeira.count > 0
+            ? Number((byProduct.madeira.sum / byProduct.madeira.count).toFixed(1))
+            : 0,
+      },
+    },
+  };
+}
+
 async function startServer() {
   const app = express();
   const allowedOrigins = getAllowedOrigins();
   const apiRateLimiter = createRateLimiter({ windowMs: 60_000, max: 120 });
   const chatRateLimiter = createRateLimiter({ windowMs: 60_000, max: 20 });
+  const writeRateLimiter = createRateLimiter({ windowMs: 60_000, max: 30 });
 
   app.disable('x-powered-by');
   app.set('trust proxy', 1);
@@ -438,6 +581,252 @@ async function startServer() {
         error: 'Não foi possível consultar a IA agora. Tente novamente em instantes.',
       });
     }
+  });
+
+  // Orders & real post-delivery customer reviews
+  app.post('/api/orders', writeRateLimiter, (req, res) => {
+    const code = normalizeOrderCode(req.body?.code);
+    if (!code) {
+      res.status(400).json({ error: 'Código de pedido inválido.' });
+      return;
+    }
+
+    const rawFirstName = sanitizeText(req.body?.firstName, 40);
+    const firstName = rawFirstName ? rawFirstName.split(' ')[0].slice(0, 30) : 'Cliente';
+    const city = sanitizeText(req.body?.city, 60) || 'Brasil';
+    const rawItems = Array.isArray(req.body?.items) ? req.body.items : [];
+
+    if (rawItems.length === 0 || rawItems.length > 20) {
+      res.status(400).json({ error: 'Lista de itens inválida.' });
+      return;
+    }
+
+    const items = [];
+    for (const item of rawItems) {
+      const productId = item?.productId;
+      if (productId !== 'veludo' && productId !== 'madeira') {
+        res.status(400).json({ error: 'Produto inválido no pedido.' });
+        return;
+      }
+      const kitId = sanitizeText(item?.kitId, 40);
+      const label = sanitizeText(item?.label, 60);
+      const units = Number(item?.units);
+      const qty = Number(item?.qty);
+      const price = Number(item?.price);
+      if (
+        !kitId ||
+        !label ||
+        !Number.isInteger(units) ||
+        units <= 0 ||
+        units > 500 ||
+        !Number.isInteger(qty) ||
+        qty <= 0 ||
+        qty > 50 ||
+        !Number.isFinite(price) ||
+        price <= 0 ||
+        price > 10000
+      ) {
+        res.status(400).json({ error: 'Dados de item inválidos.' });
+        return;
+      }
+      items.push({
+        productId,
+        productName: PRODUCT_NAMES[productId],
+        kitId,
+        label,
+        units,
+        qty,
+        price: Number(price.toFixed(2)),
+      });
+    }
+
+    const computedTotal = Number(
+      items.reduce((sum, it) => sum + it.price * it.qty, 0).toFixed(2)
+    );
+
+    const store = readStore();
+    if (store.orders.some((o) => o.code === code)) {
+      res.status(409).json({ error: 'Já existe um pedido com este código.' });
+      return;
+    }
+
+    const newOrder = {
+      code,
+      firstName,
+      city,
+      items,
+      total: computedTotal,
+      createdAt: new Date().toISOString(),
+      deliveryStatus: 'pending',
+      receivedAt: null,
+    };
+
+    store.orders.unshift(newOrder);
+    if (store.orders.length > MAX_STORED_ORDERS) {
+      store.orders = store.orders.slice(0, MAX_STORED_ORDERS);
+    }
+
+    try {
+      writeStore(store);
+    } catch (err) {
+      console.error('Failed to persist order:', err?.message || err);
+      res.status(500).json({ error: 'Não foi possível salvar o pedido agora.' });
+      return;
+    }
+
+    res.status(201).json({ order: toSafeOrderSummary(newOrder, store.reviews) });
+  });
+
+  app.get('/api/orders/:code', (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const code = normalizeOrderCode(req.params.code);
+    if (!code) {
+      res.status(400).json({ error: 'Informe um código válido (ex: CB1234).' });
+      return;
+    }
+    const store = readStore();
+    const order = store.orders.find((o) => o.code === code);
+    if (!order) {
+      res.status(404).json({ error: 'Pedido não encontrado. Confira o código informado.' });
+      return;
+    }
+    res.json({ order: toSafeOrderSummary(order, store.reviews) });
+  });
+
+  app.post('/api/orders/:code/confirm-delivery', writeRateLimiter, (req, res) => {
+    const code = normalizeOrderCode(req.params.code);
+    if (!code) {
+      res.status(400).json({ error: 'Código de pedido inválido.' });
+      return;
+    }
+    const store = readStore();
+    const order = store.orders.find((o) => o.code === code);
+    if (!order) {
+      res.status(404).json({ error: 'Pedido não encontrado.' });
+      return;
+    }
+    if (order.deliveryStatus !== 'received') {
+      order.deliveryStatus = 'received';
+      order.receivedAt = new Date().toISOString();
+      try {
+        writeStore(store);
+      } catch (err) {
+        console.error('Failed to confirm delivery:', err?.message || err);
+        res.status(500).json({ error: 'Não foi possível confirmar o recebimento.' });
+        return;
+      }
+    }
+    res.json({ order: toSafeOrderSummary(order, store.reviews) });
+  });
+
+  app.get('/api/reviews', (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const store = readStore();
+    const productFilter = String(req.query?.productId ?? '').trim();
+    const allPublic = store.reviews
+      .slice()
+      .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
+    const filtered =
+      productFilter === 'veludo' || productFilter === 'madeira'
+        ? allPublic.filter((r) => r.productId === productFilter)
+        : allPublic;
+    res.json({
+      reviews: filtered.map(toPublicReview),
+      stats: computeReviewStats(allPublic),
+    });
+  });
+
+  app.post('/api/reviews', writeRateLimiter, (req, res) => {
+    const orderCode = normalizeOrderCode(req.body?.orderCode);
+    const productId = req.body?.productId;
+    const rating = Number(req.body?.rating);
+    const authorName = sanitizeText(req.body?.authorName, 40);
+    const city = sanitizeText(req.body?.city, 40);
+    const comment = sanitizeText(req.body?.comment, 600);
+
+    if (!orderCode) {
+      res.status(400).json({ error: 'Código de pedido inválido.' });
+      return;
+    }
+    if (productId !== 'veludo' && productId !== 'madeira') {
+      res.status(400).json({ error: 'Modelo de produto inválido.' });
+      return;
+    }
+    if (!Number.isInteger(rating) || rating < 1 || rating > 5) {
+      res.status(400).json({ error: 'Escolha uma nota de 1 a 5 estrelas.' });
+      return;
+    }
+    if (authorName.length < 2) {
+      res.status(400).json({ error: 'Informe seu nome (mínimo 2 caracteres).' });
+      return;
+    }
+    if (comment.length < 10) {
+      res.status(400).json({
+        error: 'Conte um pouco mais sobre sua experiência (mínimo 10 caracteres).',
+      });
+      return;
+    }
+
+    const store = readStore();
+    const order = store.orders.find((o) => o.code === orderCode);
+    if (!order) {
+      res.status(404).json({ error: 'Pedido não encontrado para esta avaliação.' });
+      return;
+    }
+    if (order.deliveryStatus !== 'received') {
+      res.status(403).json({
+        error: 'Confirme o recebimento da encomenda antes de avaliar o produto.',
+      });
+      return;
+    }
+    const boughtProduct = order.items.some((it) => it.productId === productId);
+    if (!boughtProduct) {
+      res.status(403).json({
+        error: 'Este modelo não consta no pedido informado.',
+      });
+      return;
+    }
+    const alreadyReviewed = store.reviews.some(
+      (r) => r.orderCode === orderCode && r.productId === productId
+    );
+    if (alreadyReviewed) {
+      res.status(409).json({
+        error: 'Você já avaliou este produto neste pedido.',
+      });
+      return;
+    }
+
+    const review = {
+      id: `rev_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+      orderCode,
+      productId,
+      productName: PRODUCT_NAMES[productId],
+      rating,
+      authorName,
+      city,
+      comment,
+      createdAt: new Date().toISOString(),
+      verified: true,
+    };
+
+    store.reviews.unshift(review);
+    if (store.reviews.length > MAX_STORED_REVIEWS) {
+      store.reviews = store.reviews.slice(0, MAX_STORED_REVIEWS);
+    }
+
+    try {
+      writeStore(store);
+    } catch (err) {
+      console.error('Failed to persist review:', err?.message || err);
+      res.status(500).json({ error: 'Não foi possível publicar sua avaliação agora.' });
+      return;
+    }
+
+    res.status(201).json({
+      review: toPublicReview(review),
+      order: toSafeOrderSummary(order, store.reviews),
+      stats: computeReviewStats(store.reviews),
+    });
   });
 
   app.use('/api', (_req, res) => {

@@ -7,7 +7,17 @@ import { initHeroCanvas } from './webgl/heroCanvas';
 import { initSpecsCanvas } from './webgl/specsCanvas';
 import PixSettingsModal from './components/PixSettingsModal';
 import FlashSaleSection, { type FlashDeal } from './components/FlashSaleSection';
+import ReviewsSection from './components/ReviewsSection';
+import OrdersDrawer from './components/OrdersDrawer';
 import { VoiceAssistantModal, VoiceHeroButton } from './components/VoiceAssistant';
+import {
+  EMPTY_REVIEW_STATS,
+  loadLocalOrders,
+  saveLocalOrders,
+  type PublicReview,
+  type ReviewStats,
+  type StoredOrderSummary,
+} from './types/reviews';
 import {
   fetchPublicStoreConfig,
   formatDisplayPixKey,
@@ -80,8 +90,6 @@ interface PendingPixOrder {
   pixPayload: string;
 }
 
-const FREE_SHIPPING_THRESHOLD = 149;
-
 const PRODUCTS: ProductDef[] = [
   {
     id: 'veludo',
@@ -118,7 +126,7 @@ const PRODUCTS: ProductDef[] = [
         label: 'Kit 50 unidades',
         units: 50,
         price: 189.9,
-        note: 'Closet completo · Frete grátis',
+        note: 'Closet completo',
         stackLayers: 4,
       },
       {
@@ -126,7 +134,7 @@ const PRODUCTS: ProductDef[] = [
         label: 'Kit 100 unidades',
         units: 100,
         price: 349.9,
-        note: 'Casal ou loja · Frete grátis',
+        note: 'Casal ou loja',
         stackLayers: 5,
       },
     ],
@@ -173,7 +181,7 @@ const PRODUCTS: ProductDef[] = [
         label: 'Kit 24 unidades',
         units: 24,
         price: 189.9,
-        note: 'Closet completo · Frete grátis',
+        note: 'Closet completo',
         stackLayers: 4,
       },
       {
@@ -181,7 +189,7 @@ const PRODUCTS: ProductDef[] = [
         label: 'Kit 50 unidades',
         units: 50,
         price: 369.9,
-        note: 'Casal ou loja · Frete grátis',
+        note: 'Casal ou loja',
         stackLayers: 5,
       },
     ],
@@ -363,6 +371,15 @@ export default function App() {
   );
   const [settingsOpen, setSettingsOpen] = useState<boolean>(false);
   const [voiceOpen, setVoiceOpen] = useState<boolean>(false);
+  const [ordersOpen, setOrdersOpen] = useState<boolean>(false);
+  const [orders, setOrders] = useState<StoredOrderSummary[]>(() =>
+    loadLocalOrders()
+  );
+  const [reviews, setReviews] = useState<PublicReview[]>([]);
+  const [reviewsStats, setReviewsStats] = useState<ReviewStats>(
+    EMPTY_REVIEW_STATS
+  );
+  const [reviewsLoading, setReviewsLoading] = useState<boolean>(true);
 
   const heroCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const specsCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -397,17 +414,11 @@ export default function App() {
   const subtotal = bag.reduce((sum, item) => sum + item.price * item.qty, 0);
   const totalKits = bag.reduce((sum, item) => sum + item.qty, 0);
   const totalUnits = bag.reduce((sum, item) => sum + item.units * item.qty, 0);
-  const shippingCost =
-    subtotal === 0 || subtotal >= FREE_SHIPPING_THRESHOLD ? 0 : 18.9;
-  const orderTotal = subtotal + shippingCost;
-  const remainingForFreeShipping = Math.max(
-    0,
-    FREE_SHIPPING_THRESHOLD - subtotal
-  );
-  const shippingProgressPct = Math.min(
-    100,
-    (subtotal / FREE_SHIPPING_THRESHOLD) * 100
-  );
+  const shippingCost = 0;
+  const orderTotal = subtotal;
+  const pendingDeliveryCount = orders.filter(
+    (o) => o.deliveryStatus === 'pending'
+  ).length;
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
@@ -425,6 +436,50 @@ export default function App() {
       cancelled = true;
     };
   }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    fetch('/api/reviews')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!cancelled && data) {
+          setReviews(Array.isArray(data.reviews) ? data.reviews : []);
+          if (data.stats) setReviewsStats(data.stats as ReviewStats);
+        }
+      })
+      .catch(() => {
+        // Keep honest empty state on network failure
+      })
+      .finally(() => {
+        if (!cancelled) setReviewsLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!ordersOpen || orders.length === 0) return;
+    let cancelled = false;
+    Promise.all(
+      orders.map((localOrder) =>
+        fetch(`/api/orders/${encodeURIComponent(localOrder.code)}`)
+          .then((res) => (res.ok ? res.json() : null))
+          .then((data) => (data?.order ? (data.order as StoredOrderSummary) : localOrder))
+          .catch(() => localOrder)
+      )
+    ).then((synced) => {
+      if (!cancelled) {
+        setOrders(synced);
+        saveLocalOrders(synced);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+    // Intentionally sync only when opening the drawer
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [ordersOpen]);
 
   useEffect(() => {
     let cancelled = false;
@@ -636,12 +691,13 @@ export default function App() {
       if (e.key === 'Escape') {
         if (voiceOpen) setVoiceOpen(false);
         else if (settingsOpen) setSettingsOpen(false);
+        else if (ordersOpen) setOrdersOpen(false);
         else if (drawerOpen) setDrawerOpen(false);
       }
     };
     document.addEventListener('keydown', onKeyDown);
     return () => document.removeEventListener('keydown', onKeyDown);
-  }, [drawerOpen, settingsOpen, voiceOpen]);
+  }, [drawerOpen, ordersOpen, settingsOpen, voiceOpen]);
 
   const selectStage = (idx: number) => {
     stageIdxRef.current = idx;
@@ -827,6 +883,25 @@ export default function App() {
     }, 2000);
   };
 
+  const upsertOrder = (nextOrder: StoredOrderSummary) => {
+    setOrders((prev) => {
+      const filtered = prev.filter((o) => o.code !== nextOrder.code);
+      const updated = [nextOrder, ...filtered].slice(0, 20);
+      saveLocalOrders(updated);
+      return updated;
+    });
+  };
+
+  const handleReviewPublished = (
+    review: PublicReview,
+    updatedOrder: StoredOrderSummary,
+    nextStats: ReviewStats
+  ) => {
+    upsertOrder(updatedOrder);
+    setReviews((prev) => [review, ...prev.filter((r) => r.id !== review.id)]);
+    setReviewsStats(nextStats);
+  };
+
   const handleSubmitOrder = (e: FormEvent) => {
     e.preventDefault();
     if (!customerName.trim() || !customerPhone.trim() || !customerAddress.trim()) {
@@ -834,8 +909,11 @@ export default function App() {
       return;
     }
     setCheckoutError('');
-    const codeNum = Math.floor(1000 + Math.random() * 8999);
+    const codeNum = Math.floor(10000 + Math.random() * 89999);
     const code = `CB${codeNum}`;
+    const cleanName = customerName.trim();
+    const firstName = cleanName.split(/\s+/)[0] || 'Cliente';
+    const cleanCity = customerCity.trim() || 'Não informado';
     const itemsSummary = bag
       .map((item) => `${item.qty}x ${item.productName} (${item.label})`)
       .join(', ');
@@ -850,14 +928,58 @@ export default function App() {
         })
       : '';
 
+    const orderSnapshot: StoredOrderSummary = {
+      code,
+      firstName,
+      city: cleanCity,
+      items: bag.map((it) => ({
+        productId: it.productId,
+        productName: it.productName,
+        kitId: it.kitId,
+        label: it.label,
+        units: it.units,
+        qty: it.qty,
+        price: it.price,
+      })),
+      total: orderTotal,
+      createdAt: new Date().toISOString(),
+      deliveryStatus: 'pending',
+      receivedAt: null,
+      reviewedProductIds: [],
+    };
+
+    // Persist non-PII order summary on backend so delivery confirmation & reviews are verified
+    void fetch('/api/orders', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        code: orderSnapshot.code,
+        firstName: orderSnapshot.firstName,
+        city: orderSnapshot.city,
+        items: orderSnapshot.items,
+        total: orderSnapshot.total,
+      }),
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (data?.order) {
+          upsertOrder(data.order as StoredOrderSummary);
+        }
+      })
+      .catch(() => {
+        // Local snapshot stays available in Meus pedidos
+      });
+
+    upsertOrder(orderSnapshot);
+
     setPendingOrder({
       code,
-      customerName: customerName.trim(),
+      customerName: cleanName,
       customerPhone: customerPhone.trim(),
       addressLine: customerAddress.trim(),
-      city: customerCity.trim() || 'Não informado',
+      city: cleanCity,
       subtotal,
-      shipping: shippingCost,
+      shipping: 0,
       total: orderTotal,
       totalUnits,
       itemsSummary,
@@ -926,17 +1048,40 @@ export default function App() {
             <a href="#kits" className="nav-link">
               Kits
             </a>
+            <a href="#avaliacoes" className="nav-link">
+              Avaliações
+            </a>
           </nav>
 
-          <button
-            type="button"
-            className="header-action"
-            onClick={openBag}
-            aria-label={`Abrir sacola com ${totalKits} itens`}
-          >
-            <span>Sacola</span>
-            <span className="header-action-count">({totalKits})</span>
-          </button>
+          <div className="header-actions-group">
+            <button
+              type="button"
+              className="header-orders-btn"
+              onClick={() => setOrdersOpen(true)}
+              aria-label={`Abrir meus pedidos${
+                pendingDeliveryCount > 0
+                  ? ` (${pendingDeliveryCount} aguardando confirmação)`
+                  : ''
+              }`}
+            >
+              <span>Pedidos</span>
+              {pendingDeliveryCount > 0 && (
+                <span className="header-orders-dot tabular">
+                  {pendingDeliveryCount}
+                </span>
+              )}
+            </button>
+
+            <button
+              type="button"
+              className="header-action"
+              onClick={openBag}
+              aria-label={`Abrir sacola com ${totalKits} itens`}
+            >
+              <span>Sacola</span>
+              <span className="header-action-count">({totalKits})</span>
+            </button>
+          </div>
         </div>
       </header>
 
@@ -979,7 +1124,7 @@ export default function App() {
               <div className="hero-meta">
                 <span>A partir de {formatBRL(49.9)}</span>
                 <span aria-hidden="true">·</span>
-                <span>Frete grátis acima de {formatBRL(FREE_SHIPPING_THRESHOLD)}</span>
+                <span>Frete grátis para qualquer valor</span>
                 <span aria-hidden="true">·</span>
                 <span className="tabular">
                   CNPJ {storeConfig.pixKeyType === 'cnpj' && normalizedDisplayKey ? normalizedDisplayKey : '66.336.797/0001-00'}
@@ -1740,7 +1885,7 @@ export default function App() {
                 Adicionar à sacola — {formatBRL(selectedKit.price * configQty)}
               </button>
               <p className="order-trust">
-                Frete grátis para pedidos acima de {formatBRL(FREE_SHIPPING_THRESHOLD)} · Envio imediato
+                Frete grátis para qualquer valor em todo o Brasil · Envio imediato
               </p>
 
               <div
@@ -1821,6 +1966,14 @@ export default function App() {
             </div>
           </div>
         </section>
+
+        {/* SEÇÃO 6: Avaliações Reais (liberadas após confirmação de entrega) */}
+        <ReviewsSection
+          reviews={reviews}
+          stats={reviewsStats}
+          loading={reviewsLoading}
+          onOpenOrders={() => setOrdersOpen(true)}
+        />
       </main>
 
       <footer className="site-footer">
@@ -1916,18 +2069,9 @@ export default function App() {
 
         {drawerView === 'cart' && bag.length > 0 && (
           <div className="shipping-bar-wrap">
-            {remainingForFreeShipping > 0 ? (
-              <span>
-                Faltam <strong className="tabular">{formatBRL(remainingForFreeShipping)}</strong> para frete grátis.
-              </span>
-            ) : (
-              <span>Você ganhou frete grátis neste pedido.</span>
-            )}
+            <span>Frete grátis liberado para qualquer valor em todo o Brasil.</span>
             <div className="shipping-track">
-              <div
-                className="shipping-fill"
-                style={{ width: `${shippingProgressPct}%` }}
-              />
+              <div className="shipping-fill" style={{ width: '100%' }} />
             </div>
           </div>
         )}
@@ -2234,13 +2378,20 @@ export default function App() {
                 </div>
                 <div className="drawer-summary-line">
                   <span>Frete</span>
-                  <span className="tabular">
-                    {pendingOrder.shipping === 0
-                      ? 'Grátis'
-                      : formatBRL(pendingOrder.shipping)}
-                  </span>
+                  <span className="tabular">Grátis</span>
                 </div>
               </div>
+
+              <button
+                type="button"
+                className="btn btn-primary btn-full"
+                onClick={() => {
+                  setDrawerOpen(false);
+                  setOrdersOpen(true);
+                }}
+              >
+                Acompanhar e confirmar recebimento
+              </button>
 
               {whatsappUrl && (
                 <a
@@ -2272,9 +2423,7 @@ export default function App() {
             </div>
             <div className="drawer-summary-line">
               <span>Frete</span>
-              <span className="tabular">
-                {shippingCost === 0 ? 'Grátis' : formatBRL(shippingCost)}
-              </span>
+              <span className="tabular">Grátis</span>
             </div>
             <div className="drawer-total-row">
               <span>Total</span>
@@ -2324,6 +2473,14 @@ export default function App() {
       <VoiceAssistantModal
         open={voiceOpen}
         onClose={() => setVoiceOpen(false)}
+      />
+
+      <OrdersDrawer
+        open={ordersOpen}
+        orders={orders}
+        onClose={() => setOrdersOpen(false)}
+        onOrderUpdated={upsertOrder}
+        onReviewPublished={handleReviewPublished}
       />
     </>
   );
