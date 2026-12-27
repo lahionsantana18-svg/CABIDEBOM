@@ -386,6 +386,7 @@ export default function App() {
   const [currentUser, setCurrentUser] = useState<CustomerUser | null>(null);
   const [userAddresses, setUserAddresses] = useState<CustomerAddress[]>([]);
   const [adminEmail, setAdminEmail] = useState<string>('');
+  const [pendingResetToken, setPendingResetToken] = useState<string>('');
   const [voiceOpen, setVoiceOpen] = useState<boolean>(false);
   const [ordersOpen, setOrdersOpen] = useState<boolean>(false);
   const [orders, setOrders] = useState<StoredOrderSummary[]>(() =>
@@ -479,6 +480,20 @@ export default function App() {
     return () => {
       cancelled = true;
     };
+  }, []);
+
+  // Capture password reset link token once and strip it from browser URL history
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const token = params.get('resetToken')?.trim() || '';
+    if (token.length >= 32) {
+      setPendingResetToken(token);
+      setAccountOpen(true);
+      params.delete('resetToken');
+      const nextSearch = params.toString();
+      const nextUrl = `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ''}${window.location.hash}`;
+      window.history.replaceState({}, '', nextUrl);
+    }
   }, []);
 
   // Pre-fill empty checkout fields from logged-in customer without overwriting user edits
@@ -2627,6 +2642,9 @@ export default function App() {
           setUserAddresses([]);
           setAdminEmail('');
         }}
+        onTokenRotated={(nextToken) => setAuthToken(nextToken)}
+        initialResetToken={pendingResetToken}
+        onInitialResetTokenConsumed={() => setPendingResetToken('')}
         onOpenOrdersDrawer={(linkedOrders) => {
           if (linkedOrders && linkedOrders.length > 0) {
             linkedOrders.forEach((ord) => upsertOrder(ord));

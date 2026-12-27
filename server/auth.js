@@ -1,7 +1,8 @@
 import crypto from 'node:crypto';
 
 export const SESSION_COOKIE_NAME = 'cb_session';
-export const SESSION_TTL_MS = 14 * 24 * 60 * 60 * 1000; // 14 days
+export const SESSION_TTL_MS = 14 * 24 * 60 * 60 * 1000; // 14 days (customer)
+export const ADMIN_SESSION_TTL_MS = 12 * 60 * 60 * 1000; // 12 hours (admin)
 export const RESET_TTL_MS = 30 * 60 * 1000; // 30 minutes
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;

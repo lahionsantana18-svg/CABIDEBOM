@@ -50,6 +50,7 @@ export interface AdminCustomerDetail {
 export interface AdminSetupStatus {
   dbMode: DatabaseMode;
   envConfigured: boolean;
+  smtpConfigured?: boolean;
   needsBootstrap: boolean;
 }
 

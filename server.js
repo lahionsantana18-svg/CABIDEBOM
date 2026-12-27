@@ -14,7 +14,9 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { WebSocket, WebSocketServer } from 'ws';
 import { db, getDatabaseMode, initDatabase } from './server/db.js';
+import { isMailerConfigured, sendPasswordResetEmail } from './server/mailer.js';
 import {
+  ADMIN_SESSION_TTL_MS,
   RESET_TTL_MS,
   SESSION_COOKIE_NAME,
   SESSION_TTL_MS,
@@ -628,50 +630,27 @@ function renderMelhorEnvioCallbackHtml(success, message, scriptNonce) {
 </html>`;
 }
 
-// Persistent JSON storage for real orders and post-delivery customer reviews (no fake data)
-const dataDir = path.resolve(__dirname, 'data');
-const storeFilePath = path.resolve(dataDir, 'store.json');
-const MAX_STORED_ORDERS = 500;
-const MAX_STORED_REVIEWS = 500;
 const ORDER_CODE_RE = /^CB\d{4,6}$/;
 const PRODUCT_NAMES = {
   veludo: 'Cabide de Veludo Preto',
   madeira: 'Cabide de Madeira Natural',
 };
 
-function createEmptyStore() {
-  return { orders: [], reviews: [] };
-}
-
-function readStore() {
-  try {
-    if (!storeFilePath.startsWith(dataDir + path.sep)) {
-      return createEmptyStore();
-    }
-    if (!fs.existsSync(storeFilePath)) {
-      return createEmptyStore();
-    }
-    const raw = fs.readFileSync(storeFilePath, 'utf8');
-    const parsed = JSON.parse(raw);
-    return {
-      orders: Array.isArray(parsed?.orders) ? parsed.orders : [],
-      reviews: Array.isArray(parsed?.reviews) ? parsed.reviews : [],
-    };
-  } catch (err) {
-    console.error('Failed to read store.json:', err?.message || err);
-    return createEmptyStore();
-  }
-}
-
-function writeStore(data) {
-  if (!storeFilePath.startsWith(dataDir + path.sep)) {
-    throw new Error('Invalid store file path');
-  }
-  fs.mkdirSync(dataDir, { recursive: true });
-  const tmpPath = `${storeFilePath}.tmp`;
-  fs.writeFileSync(tmpPath, JSON.stringify(data, null, 2), 'utf8');
-  fs.renameSync(tmpPath, storeFilePath);
-}
+// Authoritative product & kit pricing catalog (prevents client-side price tampering)
+const OFFICIAL_KIT_CATALOG = {
+  veludo: {
+    'veludo-10': { units: 10, price: 49.9, label: 'Kit 10 unidades' },
+    'veludo-20': { units: 20, price: 89.9, label: 'Kit 20 unidades' },
+    'veludo-50': { units: 50, price: 189.9, label: 'Kit 50 unidades' },
+    'veludo-100': { units: 100, price: 349.9, label: 'Kit 100 unidades' },
+  },
+  madeira: {
+    'madeira-6': { units: 6, price: 54.9, label: 'Kit 6 unidades' },
+    'madeira-12': { units: 12, price: 99.9, label: 'Kit 12 unidades' },
+    'madeira-24': { units: 24, price: 189.9, label: 'Kit 24 unidades' },
+    'madeira-50': { units: 50, price: 369.9, label: 'Kit 50 unidades' },
+  },
+};
 
 function sanitizeText(raw, maxLen) {
   if (typeof raw !== 'string') return '';
@@ -690,24 +669,51 @@ function normalizeOrderCode(raw) {
   return ORDER_CODE_RE.test(code) ? code : '';
 }
 
-function toSafeOrderSummary(order, reviews) {
-  const reviewedProductIds = Array.from(
-    new Set(
-      reviews
-        .filter((r) => r.orderCode === order.code)
-        .map((r) => r.productId)
-    )
+function maskEmailForLog(email) {
+  const str = String(email || '');
+  const at = str.indexOf('@');
+  if (at <= 1) return '***';
+  return `${str.slice(0, 2)}***${str.slice(at)}`;
+}
+
+function auditAdminAction(action, req, detail = '') {
+  const actor = req?.auth?.email ? maskEmailForLog(req.auth.email) : 'unknown';
+  console.info(
+    `[AUDIT] ${new Date().toISOString()} action=${action} actor=${actor}${detail ? ` detail=${detail}` : ''}`
   );
+}
+
+function createLoginAttemptTracker({ maxFailures = 8, windowMs = 10 * 60_000 } = {}) {
+  const failures = new Map();
+  setInterval(() => {
+    const now = Date.now();
+    for (const [k, v] of failures.entries()) {
+      if (v.resetAt <= now) failures.delete(k);
+    }
+  }, windowMs).unref();
+
   return {
-    code: order.code,
-    firstName: order.firstName,
-    city: order.city,
-    items: order.items,
-    total: order.total,
-    createdAt: order.createdAt,
-    deliveryStatus: order.deliveryStatus,
-    receivedAt: order.receivedAt ?? null,
-    reviewedProductIds,
+    isBlocked(key) {
+      const entry = failures.get(key);
+      if (!entry) return false;
+      if (entry.resetAt <= Date.now()) {
+        failures.delete(key);
+        return false;
+      }
+      return entry.count >= maxFailures;
+    },
+    recordFailure(key) {
+      const now = Date.now();
+      const entry = failures.get(key);
+      if (!entry || entry.resetAt <= now) {
+        failures.set(key, { count: 1, resetAt: now + windowMs });
+        return;
+      }
+      entry.count += 1;
+    },
+    clear(key) {
+      failures.delete(key);
+    },
   };
 }
 
@@ -771,13 +777,19 @@ function computeReviewStats(reviews) {
 }
 
 async function startServer() {
-  await initDatabase();
+  // Never silently fall back to local JSON if MySQL is configured in production
+  await initDatabase({ requireMysql: isProd && !isCloudRunEnv });
   const app = express();
   const allowedOrigins = getAllowedOrigins();
   const apiRateLimiter = createRateLimiter({ windowMs: 60_000, max: 120 });
   const chatRateLimiter = createRateLimiter({ windowMs: 60_000, max: 20 });
   const writeRateLimiter = createRateLimiter({ windowMs: 60_000, max: 30 });
-  const authRateLimiter = createRateLimiter({ windowMs: 60_000, max: 25 });
+  const authRateLimiter = createRateLimiter({ windowMs: 60_000, max: 20 });
+  const loginRateLimiter = createRateLimiter({ windowMs: 5 * 60_000, max: 20 });
+  const loginAttempts = createLoginAttemptTracker({
+    maxFailures: 8,
+    windowMs: 10 * 60_000,
+  });
 
   app.disable('x-powered-by');
   app.set('trust proxy', 1);
@@ -926,12 +938,14 @@ async function startServer() {
   });
 
   // Session auth helpers (Bearer token in memory takes priority; HttpOnly cookie enables safe reload)
+  // Use SameSite=Lax on same-origin Hostinger production; None+Partitioned only inside AI Studio iframe
+  const useCrossSiteCookie = isProd && isCloudRunEnv;
   const sessionCookieBase = {
     httpOnly: true,
     secure: isProd,
-    sameSite: isProd ? 'none' : 'lax',
+    sameSite: useCrossSiteCookie ? 'none' : 'lax',
     path: '/',
-    ...(isProd ? { partitioned: true } : {}),
+    ...(useCrossSiteCookie ? { partitioned: true } : {}),
   };
 
   function extractRequestToken(req) {
@@ -1006,7 +1020,8 @@ async function startServer() {
 
   async function issueSession(res, { role, userId, email }) {
     const token = createOpaqueToken();
-    const expiresAt = new Date(Date.now() + SESSION_TTL_MS).toISOString();
+    const ttlMs = role === 'admin' ? ADMIN_SESSION_TTL_MS : SESSION_TTL_MS;
+    const expiresAt = new Date(Date.now() + ttlMs).toISOString();
     await db.createSession({
       tokenHash: sha256Hex(token),
       role,
@@ -1016,7 +1031,7 @@ async function startServer() {
     });
     res.cookie(SESSION_COOKIE_NAME, token, {
       ...sessionCookieBase,
-      maxAge: SESSION_TTL_MS,
+      maxAge: ttlMs,
     });
     return token;
   }
@@ -1170,7 +1185,7 @@ async function startServer() {
     }
   });
 
-  app.post('/api/auth/login', authRateLimiter, async (req, res) => {
+  app.post('/api/auth/login', loginRateLimiter, async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     const email = normalizeEmail(req.body?.email);
     const password = typeof req.body?.password === 'string' ? req.body.password : '';
@@ -1180,12 +1195,22 @@ async function startServer() {
       return;
     }
 
+    const attemptKey = `customer:${email}`;
+    if (loginAttempts.isBlocked(attemptKey)) {
+      res.status(429).json({
+        error: 'Muitas tentativas incorretas. Aguarde alguns minutos e tente novamente.',
+      });
+      return;
+    }
+
     try {
       const customer = await db.findCustomerByEmail(email);
       if (!customer || !verifyPassword(password, customer.passwordHash)) {
+        loginAttempts.recordFailure(attemptKey);
         res.status(401).json({ error: 'E-mail ou senha incorretos.' });
         return;
       }
+      loginAttempts.clear(attemptKey);
       const token = await issueSession(res, {
         role: 'customer',
         userId: customer.id,
@@ -1208,7 +1233,14 @@ async function startServer() {
     res.setHeader('Cache-Control', 'no-store');
     const session = await resolveSession(req);
     if (session) {
+      if (!isSafeCookieMutation(req, session)) {
+        res.status(403).json({ error: 'Origem não autorizada.' });
+        return;
+      }
       await db.deleteSession(session.tokenHash);
+      if (session.role === 'admin') {
+        auditAdminAction('admin_logout', req);
+      }
     }
     res.clearCookie(SESSION_COOKIE_NAME, sessionCookieBase);
     res.json({ ok: true });
@@ -1221,8 +1253,10 @@ async function startServer() {
       res.status(400).json({ error: 'Informe um e-mail válido.' });
       return;
     }
-    const neutralMessage =
-      'Se o e-mail estiver cadastrado, um código de redefinição foi gerado (válido por 30 minutos).';
+    const smtpActive = isMailerConfigured();
+    const neutralMessage = smtpActive
+      ? 'Se o e-mail estiver cadastrado, enviamos um código e um link de redefinição (válidos por 30 minutos).'
+      : 'Se o e-mail estiver cadastrado, um código de redefinição foi gerado (válido por 30 minutos).';
 
     try {
       const customer = await db.findCustomerByEmail(email);
@@ -1236,8 +1270,23 @@ async function startServer() {
         customerId: customer.id,
         expiresAt: new Date(Date.now() + RESET_TTL_MS).toISOString(),
       });
-      // In non-production preview (before SMTP is configured), expose single-use code for testing.
-      // In production, never return reset tokens in the HTTP response.
+
+      if (smtpActive) {
+        try {
+          await sendPasswordResetEmail({
+            to: customer.email,
+            fullName: customer.fullName,
+            resetToken: rawToken,
+            expiresInMinutes: 30,
+          });
+        } catch (mailErr) {
+          console.error('SMTP reset email failed:', mailErr?.message || mailErr);
+        }
+        res.json({ message: neutralMessage });
+        return;
+      }
+
+      // Only expose previewResetToken in non-production preview when SMTP is not yet configured
       if (!isProd) {
         res.json({ message: neutralMessage, previewResetToken: rawToken });
         return;
@@ -1329,6 +1378,10 @@ async function startServer() {
       }
       res.json({ user: toPublicCustomer(updated) });
     } catch (err) {
+      if (err?.code === 'ER_DUP_ENTRY') {
+        res.status(409).json({ error: 'Este e-mail já está em uso por outra conta.' });
+        return;
+      }
       console.error('Update profile error:', err?.message || err);
       res.status(500).json({ error: 'Erro ao atualizar dados cadastrais.' });
     }
@@ -1355,7 +1408,14 @@ async function startServer() {
       await db.updateCustomer(customer.id, {
         passwordHash: hashPassword(newPassword),
       });
-      res.json({ ok: true });
+      // Invalidate all previous sessions and rotate token for this device
+      await db.deleteCustomerSessions(customer.id);
+      const nextToken = await issueSession(res, {
+        role: 'customer',
+        userId: customer.id,
+        email: customer.email,
+      });
+      res.json({ ok: true, token: nextToken });
     } catch (err) {
       console.error('Change password error:', err?.message || err);
       res.status(500).json({ error: 'Não foi possível alterar sua senha.' });
@@ -1481,6 +1541,7 @@ async function startServer() {
     res.json({
       dbMode: getDatabaseMode(),
       envConfigured,
+      smtpConfigured: isMailerConfigured(),
       needsBootstrap: !envConfigured && !stored,
     });
   });
@@ -1536,12 +1597,20 @@ async function startServer() {
     }
   });
 
-  app.post('/api/admin/login', authRateLimiter, async (req, res) => {
+  app.post('/api/admin/login', loginRateLimiter, async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     const email = normalizeEmail(req.body?.email);
     const password = typeof req.body?.password === 'string' ? req.body.password : '';
-    if (!password) {
-      res.status(400).json({ error: 'Informe a senha de administrador.' });
+    if (!email || !password) {
+      res.status(400).json({ error: 'Informe e-mail e senha de administrador.' });
+      return;
+    }
+
+    const attemptKey = `admin:${email}`;
+    if (loginAttempts.isBlocked(attemptKey)) {
+      res.status(429).json({
+        error: 'Muitas tentativas incorretas. Aguarde alguns minutos antes de tentar novamente.',
+      });
       return;
     }
 
@@ -1550,18 +1619,25 @@ async function startServer() {
       const envEmail = normalizeEmail(process.env.ADMIN_EMAIL || '');
 
       if (envPassword) {
-        const emailOk = !envEmail || safeEqualStrings(email, envEmail);
+        const emailOk = envEmail
+          ? safeEqualStrings(email, envEmail)
+          : Boolean(email);
         const passOk = safeEqualStrings(password, envPassword);
         if (!emailOk || !passOk) {
+          loginAttempts.recordFailure(attemptKey);
           res.status(401).json({ error: 'Credenciais de administrador inválidas.' });
           return;
         }
-        const adminEmail = envEmail || email || 'admin@cabidebom.com.br';
+        loginAttempts.clear(attemptKey);
+        const adminEmail = envEmail || email;
         const token = await issueSession(res, {
           role: 'admin',
           userId: null,
           email: adminEmail,
         });
+        console.info(
+          `[AUDIT] ${new Date().toISOString()} action=admin_login actor=${maskEmailForLog(adminEmail)}`
+        );
         res.json({ token, role: 'admin', email: adminEmail });
         return;
       }
@@ -1574,16 +1650,23 @@ async function startServer() {
         });
         return;
       }
-      const emailOk = !email || safeEqualStrings(email, stored.email);
-      if (!emailOk || !verifyPassword(password, stored.passwordHash)) {
+      if (
+        !safeEqualStrings(email, stored.email) ||
+        !verifyPassword(password, stored.passwordHash)
+      ) {
+        loginAttempts.recordFailure(attemptKey);
         res.status(401).json({ error: 'Credenciais de administrador inválidas.' });
         return;
       }
+      loginAttempts.clear(attemptKey);
       const token = await issueSession(res, {
         role: 'admin',
         userId: null,
         email: stored.email,
       });
+      console.info(
+        `[AUDIT] ${new Date().toISOString()} action=admin_login actor=${maskEmailForLog(stored.email)}`
+      );
       res.json({ token, role: 'admin', email: stored.email });
     } catch (err) {
       console.error('Admin login error:', err?.message || err);
@@ -1595,35 +1678,27 @@ async function startServer() {
     res.setHeader('Cache-Control', 'no-store');
     try {
       const query = String(req.query?.q ?? '').trim().slice(0, 100);
-      const [customers, allOrders] = await Promise.all([
+      const [customers, orderMap] = await Promise.all([
         db.listCustomers(query),
-        db.listAllOrders(),
+        db.getOrderStatsByCustomer(),
       ]);
-
-      const orderMap = new Map();
-      for (const ord of allOrders) {
-        if (!ord.customerId) continue;
-        const entry = orderMap.get(ord.customerId) || { count: 0, totalSpent: 0 };
-        entry.count += 1;
-        entry.totalSpent += Number(ord.total) || 0;
-        orderMap.set(ord.customerId, entry);
-      }
-
-      const enriched = await Promise.all(
-        customers.map(async (c) => {
-          const addresses = await db.listAddresses(c.id);
-          const defaultAddr =
-            addresses.find((a) => a.isDefault) || addresses[0] || null;
-          const stats = orderMap.get(c.id) || { count: 0, totalSpent: 0 };
-          return {
-            ...toPublicCustomer(c),
-            defaultAddress: defaultAddr,
-            addressCount: addresses.length,
-            orderCount: stats.count,
-            totalSpent: Number(stats.totalSpent.toFixed(2)),
-          };
-        })
+      const addrMap = await db.listAddressesByCustomerIds(
+        customers.map((c) => c.id)
       );
+
+      const enriched = customers.map((c) => {
+        const addresses = addrMap.get(c.id) || [];
+        const defaultAddr =
+          addresses.find((a) => a.isDefault) || addresses[0] || null;
+        const stats = orderMap.get(c.id) || { count: 0, totalSpent: 0 };
+        return {
+          ...toPublicCustomer(c),
+          defaultAddress: defaultAddr,
+          addressCount: addresses.length,
+          orderCount: stats.count,
+          totalSpent: Number(stats.totalSpent.toFixed(2)),
+        };
+      });
 
       res.json({
         dbMode: getDatabaseMode(),
@@ -1639,19 +1714,13 @@ async function startServer() {
     res.setHeader('Cache-Control', 'no-store');
     try {
       const query = String(req.query?.q ?? '').trim().slice(0, 100);
-      const [customers, allOrders] = await Promise.all([
+      const [customers, orderMap] = await Promise.all([
         db.listCustomers(query),
-        db.listAllOrders(),
+        db.getOrderStatsByCustomer(),
       ]);
-
-      const orderMap = new Map();
-      for (const ord of allOrders) {
-        if (!ord.customerId) continue;
-        const entry = orderMap.get(ord.customerId) || { count: 0, totalSpent: 0 };
-        entry.count += 1;
-        entry.totalSpent += Number(ord.total) || 0;
-        orderMap.set(ord.customerId, entry);
-      }
+      const addrMap = await db.listAddressesByCustomerIds(
+        customers.map((c) => c.id)
+      );
 
       const header = [
         'ID',
@@ -1675,7 +1744,7 @@ async function startServer() {
 
       const lines = [header];
       for (const c of customers) {
-        const addresses = await db.listAddresses(c.id);
+        const addresses = addrMap.get(c.id) || [];
         const addr = addresses.find((a) => a.isDefault) || addresses[0] || null;
         const stats = orderMap.get(c.id) || { count: 0, totalSpent: 0 };
         const pub = toPublicCustomer(c);
@@ -1702,6 +1771,7 @@ async function startServer() {
         );
       }
 
+      auditAdminAction('export_customers_csv', req, `count=${customers.length}`);
       res.setHeader('Content-Type', 'text/csv; charset=utf-8');
       res.setHeader(
         'Content-Disposition',
@@ -1770,8 +1840,13 @@ async function startServer() {
         res.status(404).json({ error: 'Cliente não encontrado.' });
         return;
       }
+      auditAdminAction('update_customer', req, `customerId=${id}`);
       res.json({ customer: toPublicCustomer(updated) });
     } catch (err) {
+      if (err?.code === 'ER_DUP_ENTRY') {
+        res.status(409).json({ error: 'Este e-mail já pertence a outro cliente.' });
+        return;
+      }
       console.error('Admin update customer error:', err?.message || err);
       res.status(500).json({ error: 'Erro ao atualizar cadastro do cliente.' });
     }
@@ -1792,6 +1867,7 @@ async function startServer() {
         customerId: customer.id,
         expiresAt: new Date(Date.now() + RESET_TTL_MS).toISOString(),
       });
+      auditAdminAction('generate_reset_token', req, `customerId=${id}`);
       res.json({
         token: rawToken,
         expiresInMinutes: 30,
@@ -1828,34 +1904,34 @@ async function startServer() {
         return;
       }
       const kitId = sanitizeText(item?.kitId, 40);
-      const label = sanitizeText(item?.label, 60);
-      const units = Number(item?.units);
       const qty = Number(item?.qty);
-      const price = Number(item?.price);
+      const officialKit = OFFICIAL_KIT_CATALOG[productId]?.[kitId];
+      if (!officialKit) {
+        res.status(400).json({ error: 'Kit selecionado inválido.' });
+        return;
+      }
+      if (!Number.isInteger(qty) || qty <= 0 || qty > 50) {
+        res.status(400).json({ error: 'Quantidade inválida no pedido.' });
+        return;
+      }
+      const clientPrice = Number(item?.price);
       if (
-        !kitId ||
-        !label ||
-        !Number.isInteger(units) ||
-        units <= 0 ||
-        units > 500 ||
-        !Number.isInteger(qty) ||
-        qty <= 0 ||
-        qty > 50 ||
-        !Number.isFinite(price) ||
-        price <= 0 ||
-        price > 10000
+        Number.isFinite(clientPrice) &&
+        Math.abs(clientPrice - officialKit.price) > 0.01
       ) {
-        res.status(400).json({ error: 'Dados de item inválidos.' });
+        res.status(400).json({
+          error: 'Preço divergente do catálogo oficial. Atualize a página e tente novamente.',
+        });
         return;
       }
       items.push({
         productId,
         productName: PRODUCT_NAMES[productId],
         kitId,
-        label,
-        units,
+        label: officialKit.label,
+        units: officialKit.units,
         qty,
-        price: Number(price.toFixed(2)),
+        price: Number(officialKit.price.toFixed(2)),
       });
     }
 

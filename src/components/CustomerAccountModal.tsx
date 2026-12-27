@@ -23,6 +23,9 @@ interface CustomerAccountModalProps {
   onUserUpdated: (user: CustomerUser) => void;
   onAddressesUpdated: (addresses: CustomerAddress[]) => void;
   onLogout: () => void;
+  onTokenRotated?: (token: string) => void;
+  initialResetToken?: string;
+  onInitialResetTokenConsumed?: () => void;
   onOpenOrdersDrawer: (linkedOrders?: StoredOrderSummary[]) => void;
 }
 
@@ -94,6 +97,9 @@ export default function CustomerAccountModal({
   onUserUpdated,
   onAddressesUpdated,
   onLogout,
+  onTokenRotated,
+  initialResetToken,
+  onInitialResetTokenConsumed,
   onOpenOrdersDrawer,
 }: CustomerAccountModalProps) {
   const [guestTab, setGuestTab] = useState<GuestTab>('login');
@@ -171,6 +177,16 @@ export default function CustomerAccountModal({
       setDeletePass('');
     }
   }, [open]);
+
+  useEffect(() => {
+    if (open && initialResetToken) {
+      setGuestTab('recover');
+      setResetToken(initialResetToken);
+      setShowResetStep(true);
+      setSuccessMsg('Código carregado do e-mail. Defina sua nova senha abaixo.');
+      onInitialResetTokenConsumed?.();
+    }
+  }, [open, initialResetToken, onInitialResetTokenConsumed]);
 
   const fetchCustomerOrders = useCallback(async () => {
     if (!user || authRole !== 'customer') return;
@@ -421,9 +437,14 @@ export default function CustomerAccountModal({
         setErrorMsg(data?.error || 'Não foi possível alterar a senha.');
         return;
       }
+      if (typeof data?.token === 'string' && data.token) {
+        onTokenRotated?.(data.token);
+      }
       setCurrPass('');
       setNewPass('');
-      setSuccessMsg('Senha alterada com sucesso.');
+      setSuccessMsg(
+        'Senha alterada com sucesso. Suas outras sessões foram encerradas.'
+      );
     } catch {
       setErrorMsg('Erro de conexão ao alterar senha.');
     } finally {

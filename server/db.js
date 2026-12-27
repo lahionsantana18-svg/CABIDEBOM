@@ -211,7 +211,7 @@ const MIGRATION_STATEMENTS = [
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
 ];
 
-export async function initDatabase() {
+export async function initDatabase({ requireMysql = false } = {}) {
   const cfg = getMysqlConfig();
   if (!cfg) {
     mode = 'json';
@@ -230,14 +230,21 @@ export async function initDatabase() {
     mode = 'mysql';
     console.log('Database: connected to MySQL and schema verified.');
   } catch (err) {
+    pool = null;
+    if (requireMysql) {
+      console.error(
+        'Database: FATAL — MySQL is configured for production but unreachable:',
+        err?.message || err
+      );
+      throw err;
+    }
+    mode = 'json';
     console.error(
       'Database: failed to connect to MySQL:',
       err?.message || err
     );
-    pool = null;
-    mode = 'json';
     console.warn(
-      'Database: falling back to local JSON store (data/store.json) until MySQL is reachable.'
+      'Database: falling back to local JSON store (data/store.json) in non-production mode.'
     );
   }
   return { mode };
@@ -343,15 +350,29 @@ export const db = {
   async claimAdminAccount({ id, email, passwordHash }) {
     const now = new Date().toISOString();
     if (mode === 'mysql' && pool) {
-      const [existing] = await pool.execute(
-        'SELECT id FROM admin_accounts LIMIT 1'
-      );
-      if (existing.length > 0) return false;
-      await pool.execute(
-        'INSERT INTO admin_accounts (id, email, password_hash, created_at) VALUES (?, ?, ?, ?)',
-        [id, email, passwordHash, toMysqlDateTime(now)]
-      );
-      return true;
+      const conn = await pool.getConnection();
+      try {
+        await conn.beginTransaction();
+        const [existing] = await conn.execute(
+          'SELECT id FROM admin_accounts LIMIT 1 FOR UPDATE'
+        );
+        if (existing.length > 0) {
+          await conn.rollback();
+          return false;
+        }
+        await conn.execute(
+          'INSERT INTO admin_accounts (id, email, password_hash, created_at) VALUES (?, ?, ?, ?)',
+          [id, email, passwordHash, toMysqlDateTime(now)]
+        );
+        await conn.commit();
+        return true;
+      } catch (err) {
+        await conn.rollback();
+        if (err?.code === 'ER_DUP_ENTRY') return false;
+        throw err;
+      } finally {
+        conn.release();
+      }
     }
     const store = readJsonStore();
     if (store.adminAccount) return false;
@@ -656,6 +677,40 @@ export const db = {
       .sort((a, b) => Number(Boolean(b.isDefault)) - Number(Boolean(a.isDefault)));
   },
 
+  async listAddressesByCustomerIds(customerIds) {
+    const ids = Array.from(new Set((customerIds || []).filter(Boolean)));
+    const map = new Map();
+    if (ids.length === 0) return map;
+    if (mode === 'mysql' && pool) {
+      const placeholders = ids.map(() => '?').join(', ');
+      const [rows] = await pool.execute(
+        `SELECT * FROM customer_addresses
+         WHERE customer_id IN (${placeholders})
+         ORDER BY is_default DESC, created_at DESC`,
+        ids
+      );
+      for (const row of rows) {
+        const mapped = mapAddressRow(row);
+        const list = map.get(mapped.customerId) || [];
+        list.push(mapped);
+        map.set(mapped.customerId, list);
+      }
+      return map;
+    }
+    const idSet = new Set(ids);
+    const store = readJsonStore();
+    for (const addr of store.addresses) {
+      if (!idSet.has(addr.customerId)) continue;
+      const list = map.get(addr.customerId) || [];
+      list.push(addr);
+      map.set(addr.customerId, list);
+    }
+    for (const list of map.values()) {
+      list.sort((a, b) => Number(Boolean(b.isDefault)) - Number(Boolean(a.isDefault)));
+    }
+    return map;
+  },
+
   async createAddress(address) {
     const now = new Date().toISOString();
     if (mode === 'mysql' && pool) {
@@ -789,18 +844,56 @@ export const db = {
 
   async deleteAddress(customerId, addressId) {
     if (mode === 'mysql' && pool) {
-      const [res] = await pool.execute(
-        'DELETE FROM customer_addresses WHERE id = ? AND customer_id = ?',
-        [addressId, customerId]
-      );
-      return res.affectedRows > 0;
+      const conn = await pool.getConnection();
+      try {
+        await conn.beginTransaction();
+        const [found] = await conn.execute(
+          'SELECT is_default FROM customer_addresses WHERE id = ? AND customer_id = ? LIMIT 1',
+          [addressId, customerId]
+        );
+        if (found.length === 0) {
+          await conn.rollback();
+          return false;
+        }
+        const wasDefault = Boolean(found[0].is_default);
+        await conn.execute(
+          'DELETE FROM customer_addresses WHERE id = ? AND customer_id = ?',
+          [addressId, customerId]
+        );
+        if (wasDefault) {
+          const [remaining] = await conn.execute(
+            'SELECT id FROM customer_addresses WHERE customer_id = ? ORDER BY created_at DESC LIMIT 1',
+            [customerId]
+          );
+          if (remaining.length > 0) {
+            await conn.execute(
+              'UPDATE customer_addresses SET is_default = 1 WHERE id = ? AND customer_id = ?',
+              [remaining[0].id, customerId]
+            );
+          }
+        }
+        await conn.commit();
+        return true;
+      } catch (err) {
+        await conn.rollback();
+        throw err;
+      } finally {
+        conn.release();
+      }
     }
     const store = readJsonStore();
-    const before = store.addresses.length;
+    const target = store.addresses.find(
+      (a) => a.id === addressId && a.customerId === customerId
+    );
+    if (!target) return false;
+    const wasDefault = Boolean(target.isDefault);
     store.addresses = store.addresses.filter(
       (a) => !(a.id === addressId && a.customerId === customerId)
     );
-    if (store.addresses.length === before) return false;
+    if (wasDefault) {
+      const next = store.addresses.find((a) => a.customerId === customerId);
+      if (next) next.isDefault = true;
+    }
     writeJsonStore(store);
     return true;
   },
@@ -912,17 +1005,36 @@ export const db = {
   // ---------------- Password Resets ----------------
   async createPasswordReset({ tokenHash, customerId, expiresAt }) {
     const now = new Date().toISOString();
+    const nowMysql = toMysqlDateTime(now);
     if (mode === 'mysql' && pool) {
-      await pool.execute(
-        `INSERT INTO password_resets (token_hash, customer_id, expires_at, used_at, created_at)
-         VALUES (?, ?, ?, NULL, ?)`,
-        [tokenHash, customerId, toMysqlDateTime(expiresAt), toMysqlDateTime(now)]
-      );
+      const conn = await pool.getConnection();
+      try {
+        await conn.beginTransaction();
+        // Invalidate any previous unused reset tokens for this customer
+        await conn.execute(
+          'UPDATE password_resets SET used_at = ? WHERE customer_id = ? AND used_at IS NULL',
+          [nowMysql, customerId]
+        );
+        await conn.execute(
+          `INSERT INTO password_resets (token_hash, customer_id, expires_at, used_at, created_at)
+           VALUES (?, ?, ?, NULL, ?)`,
+          [tokenHash, customerId, toMysqlDateTime(expiresAt), nowMysql]
+        );
+        await conn.commit();
+      } catch (err) {
+        await conn.rollback();
+        throw err;
+      } finally {
+        conn.release();
+      }
       return;
     }
     const store = readJsonStore();
     store.passwordResets = store.passwordResets.filter(
-      (r) => new Date(r.expiresAt).getTime() > Date.now() && !r.usedAt
+      (r) =>
+        r.customerId !== customerId &&
+        new Date(r.expiresAt).getTime() > Date.now() &&
+        !r.usedAt
     );
     store.passwordResets.push({
       tokenHash,
@@ -936,21 +1048,40 @@ export const db = {
 
   async consumePasswordReset(tokenHash) {
     const now = new Date().toISOString();
+    const nowMysql = toMysqlDateTime(now);
     if (mode === 'mysql' && pool) {
-      const [rows] = await pool.execute(
-        'SELECT token_hash, customer_id, expires_at, used_at FROM password_resets WHERE token_hash = ? LIMIT 1',
-        [tokenHash]
-      );
-      const row = rows[0];
-      if (!row || row.used_at) return null;
-      if (new Date(fromMysqlDateTime(row.expires_at)).getTime() <= Date.now()) {
-        return null;
+      const conn = await pool.getConnection();
+      try {
+        await conn.beginTransaction();
+        const [rows] = await conn.execute(
+          `SELECT token_hash, customer_id
+           FROM password_resets
+           WHERE token_hash = ? AND used_at IS NULL AND expires_at > ?
+           LIMIT 1 FOR UPDATE`,
+          [tokenHash, nowMysql]
+        );
+        if (rows.length === 0) {
+          await conn.rollback();
+          return null;
+        }
+        const [updateRes] = await conn.execute(
+          `UPDATE password_resets
+           SET used_at = ?
+           WHERE token_hash = ? AND used_at IS NULL AND expires_at > ?`,
+          [nowMysql, tokenHash, nowMysql]
+        );
+        if (updateRes.affectedRows !== 1) {
+          await conn.rollback();
+          return null;
+        }
+        await conn.commit();
+        return { customerId: rows[0].customer_id };
+      } catch (err) {
+        await conn.rollback();
+        throw err;
+      } finally {
+        conn.release();
       }
-      await pool.execute(
-        'UPDATE password_resets SET used_at = ? WHERE token_hash = ?',
-        [toMysqlDateTime(now), tokenHash]
-      );
-      return { customerId: row.customer_id };
     }
 
     const store = readJsonStore();
@@ -1046,6 +1177,34 @@ export const db = {
     return store.orders
       .map((o) => ({ ...o, status: o.status || 'awaiting_payment' }))
       .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
+  },
+
+  async getOrderStatsByCustomer() {
+    const statsMap = new Map();
+    if (mode === 'mysql' && pool) {
+      const [rows] = await pool.execute(
+        `SELECT customer_id, COUNT(*) AS order_count, COALESCE(SUM(total), 0) AS total_spent
+         FROM orders
+         WHERE customer_id IS NOT NULL
+         GROUP BY customer_id`
+      );
+      for (const row of rows) {
+        statsMap.set(row.customer_id, {
+          count: Number(row.order_count) || 0,
+          totalSpent: Number(row.total_spent) || 0,
+        });
+      }
+      return statsMap;
+    }
+    const store = readJsonStore();
+    for (const ord of store.orders) {
+      if (!ord.customerId) continue;
+      const entry = statsMap.get(ord.customerId) || { count: 0, totalSpent: 0 };
+      entry.count += 1;
+      entry.totalSpent += Number(ord.total) || 0;
+      statsMap.set(ord.customerId, entry);
+    }
+    return statsMap;
   },
 
   async confirmOrderDelivery(code) {

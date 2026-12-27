@@ -427,6 +427,15 @@ export default function AdminPanelModal({
                   ? 'MySQL conectado'
                   : 'Armazenamento local temporário'}
               </span>
+              <span
+                className={`status-tag${
+                  setupStatus.smtpConfigured ? ' is-ok' : ''
+                }`}
+              >
+                {setupStatus.smtpConfigured
+                  ? 'E-mail SMTP ativo'
+                  : 'SMTP não configurado'}
+              </span>
               <span className="me-helper">
                 {setupStatus.dbMode === 'mysql'
                   ? 'Dados salvos de forma segura no banco MySQL.'
