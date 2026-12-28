@@ -9,6 +9,7 @@ import AdminPanelModal from './components/AdminPanelModal';
 import FlashSaleSection, { type FlashDeal } from './components/FlashSaleSection';
 import ReviewsSection from './components/ReviewsSection';
 import ReviewModal from './components/ReviewModal';
+import BagDrawer, { type BagItem } from './components/BagDrawer';
 import { VoiceAssistantModal, VoiceHeroButton } from './components/VoiceAssistant';
 import type {
   AuthRole,
@@ -20,6 +21,7 @@ import {
   type PublicReview,
   type ReviewStats,
 } from './types/reviews';
+import type { FlashSaleConfig, WhatsAppClickProduct } from './types/admin';
 import {
   buildWhatsAppOrderUrl,
   fetchPublicStoreConfig,
@@ -360,6 +362,47 @@ export default function App() {
     EMPTY_REVIEW_STATS
   );
   const [reviewsLoading, setReviewsLoading] = useState<boolean>(true);
+  const [flashSale, setFlashSale] = useState<FlashSaleConfig>({
+    enabled: true,
+    active: true,
+    expired: false,
+    veludoPrice: 89.9,
+    madeiraPrice: 99.9,
+    veludoNormalPrice: 119.9,
+    madeiraNormalPrice: 129.9,
+    endsAt: null,
+    updatedAt: null,
+  });
+  const [flashNowMs, setFlashNowMs] = useState<number>(() => Date.now());
+  const [bagOpen, setBagOpen] = useState<boolean>(false);
+  const [bagEntries, setBagEntries] = useState<
+    Array<{ productId: ProductId; kitId: string; qty: number }>
+  >(() => {
+    try {
+      const raw = window.localStorage.getItem('cabide_bom_bag_v1');
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      if (!Array.isArray(parsed)) return [];
+      return parsed.filter(
+        (it) =>
+          it &&
+          (it.productId === 'veludo' || it.productId === 'madeira') &&
+          typeof it.kitId === 'string' &&
+          Number.isInteger(it.qty) &&
+          it.qty > 0
+      );
+    } catch {
+      return [];
+    }
+  });
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem('cabide_bom_bag_v1', JSON.stringify(bagEntries));
+    } catch {
+      // Ignore quota errors
+    }
+  }, [bagEntries]);
 
   const heroCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const specsCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -467,9 +510,53 @@ export default function App() {
       });
   };
 
+  const fetchPublicFlashSale = () => {
+    fetch('/api/flash-sale', { cache: 'no-store' })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (data && typeof data.enabled === 'boolean') {
+          setFlashSale(data as FlashSaleConfig);
+          setFlashNowMs(Date.now());
+        }
+      })
+      .catch(() => {
+        // Keep current state on transient network failure
+      });
+  };
+
   useEffect(() => {
     fetchPublicReviews();
+    fetchPublicFlashSale();
+    const pollId = window.setInterval(fetchPublicFlashSale, 30_000);
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') {
+        fetchPublicFlashSale();
+      }
+    };
+    window.addEventListener('focus', fetchPublicFlashSale);
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      window.clearInterval(pollId);
+      window.removeEventListener('focus', fetchPublicFlashSale);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
   }, []);
+
+  useEffect(() => {
+    if (!flashSale.enabled || !flashSale.endsAt) return;
+    const endsMs = Date.parse(flashSale.endsAt);
+    if (!Number.isFinite(endsMs)) return;
+    const remaining = endsMs - Date.now();
+    if (remaining <= 0) {
+      setFlashNowMs(Date.now());
+      return;
+    }
+    const timerId = window.setTimeout(
+      () => setFlashNowMs(Date.now()),
+      Math.min(remaining + 250, 2_147_000_000)
+    );
+    return () => window.clearTimeout(timerId);
+  }, [flashSale.enabled, flashSale.endsAt]);
 
   useEffect(() => {
     const prefersReduced = window.matchMedia(
@@ -741,11 +828,139 @@ export default function App() {
   };
 
   const displayWhatsApp = formatDisplayWhatsApp(storeConfig.whatsapp);
-  const activeSelectedFlashDeal = FLASH_DEALS.find(
+  const flashEndsMs = flashSale.endsAt ? Date.parse(flashSale.endsAt) : NaN;
+  const isFlashSaleActive =
+    Boolean(flashSale.enabled) &&
+    (!Number.isFinite(flashEndsMs) || flashEndsMs > flashNowMs);
+
+  const liveFlashDeals: FlashDeal[] = isFlashSaleActive
+    ? FLASH_DEALS.map((base) => {
+        const offerPrice =
+          base.productId === 'veludo'
+            ? flashSale.veludoPrice
+            : flashSale.madeiraPrice;
+        const oldPrice =
+          base.productId === 'veludo'
+            ? flashSale.veludoNormalPrice
+            : flashSale.madeiraNormalPrice;
+        const discountPct =
+          oldPrice > 0 ? Math.max(0, Math.round((1 - offerPrice / oldPrice) * 100)) : 0;
+        return {
+          ...base,
+          oldPrice,
+          price: offerPrice,
+          discountPct,
+        };
+      })
+    : [];
+
+  const getEffectiveKitPrice = (productId: ProductId, kit: KitOption): number => {
+    if (productId === 'veludo' && kit.id === 'veludo-20') {
+      return isFlashSaleActive ? flashSale.veludoPrice : flashSale.veludoNormalPrice;
+    }
+    if (productId === 'madeira' && kit.id === 'madeira-12') {
+      return isFlashSaleActive ? flashSale.madeiraPrice : flashSale.madeiraNormalPrice;
+    }
+    return kit.price;
+  };
+
+  const activeSelectedFlashDeal = liveFlashDeals.find(
     (d) => d.productId === selectedProduct.id && d.kitId === selectedKit.id
   );
-  const selectedTotalPrice = selectedKit.price * configQty;
+  const effectiveSelectedKitPrice = getEffectiveKitPrice(
+    selectedProduct.id,
+    selectedKit
+  );
+  const effectiveUnitPrice = effectiveSelectedKitPrice / selectedKit.units;
+  const effectiveKitSavings = Math.max(
+    0,
+    selectedKit.units * selectedProduct.unitBasePrice - effectiveSelectedKitPrice
+  );
+  const selectedTotalPrice = effectiveSelectedKitPrice * configQty;
   const selectedTotalUnits = selectedKit.units * configQty;
+
+  const resolvedBagItems: BagItem[] = bagEntries
+    .map((entry) => {
+      const product = getProductById(entry.productId);
+      const kit = product.kits.find((k) => k.id === entry.kitId);
+      if (!kit) return null;
+      const livePrice = getEffectiveKitPrice(entry.productId, kit);
+      const normalPrice =
+        entry.productId === 'veludo' && kit.id === 'veludo-20'
+          ? flashSale.veludoNormalPrice
+          : entry.productId === 'madeira' && kit.id === 'madeira-12'
+          ? flashSale.madeiraNormalPrice
+          : undefined;
+      return {
+        productId: entry.productId,
+        productName: product.name,
+        kitId: kit.id,
+        label: kit.label,
+        units: kit.units,
+        qty: entry.qty,
+        image: product.image,
+        unitPrice: livePrice,
+        normalPrice,
+      } as BagItem;
+    })
+    .filter((x): x is BagItem => x !== null);
+
+  const bagItemCount = resolvedBagItems.reduce((sum, it) => sum + it.qty, 0);
+
+  const addToBag = (productId: ProductId, kitId: string, qty = 1) => {
+    setBagEntries((prev) => {
+      const idx = prev.findIndex(
+        (it) => it.productId === productId && it.kitId === kitId
+      );
+      if (idx >= 0) {
+        const next = prev.slice();
+        next[idx] = { ...next[idx], qty: Math.min(50, next[idx].qty + qty) };
+        return next;
+      }
+      return [...prev, { productId, kitId, qty: Math.min(50, Math.max(1, qty)) }];
+    });
+    setBagOpen(true);
+  };
+
+  const updateBagQty = (productId: ProductId, kitId: string, delta: number) => {
+    setBagEntries((prev) =>
+      prev
+        .map((it) =>
+          it.productId === productId && it.kitId === kitId
+            ? { ...it, qty: Math.min(50, it.qty + delta) }
+            : it
+        )
+        .filter((it) => it.qty > 0)
+    );
+  };
+
+  const removeBagItem = (productId: ProductId, kitId: string) => {
+    setBagEntries((prev) =>
+      prev.filter((it) => !(it.productId === productId && it.kitId === kitId))
+    );
+  };
+
+  const clearBag = () => setBagEntries([]);
+
+  const trackWhatsAppClick = (product: WhatsAppClickProduct) => {
+    const payload = JSON.stringify({ product });
+    try {
+      if (typeof navigator !== 'undefined' && typeof navigator.sendBeacon === 'function') {
+        const blob = new Blob([payload], { type: 'application/json' });
+        if (navigator.sendBeacon('/api/track/whatsapp-click', blob)) {
+          return;
+        }
+      }
+      void fetch('/api/track/whatsapp-click', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: payload,
+        keepalive: true,
+      });
+    } catch {
+      // Never block opening WhatsApp if analytics request fails
+    }
+  };
 
   const generalWhatsappUrl = buildWhatsAppOrderUrl(
     'Olá! Vim pelo site da CABIDE BOM e gostaria de fazer um pedido pelo WhatsApp.',
@@ -854,6 +1069,33 @@ export default function App() {
               <span>Avaliar</span>
             </button>
 
+            <button
+              type="button"
+              className="header-bag-btn"
+              onClick={() => setBagOpen(true)}
+              aria-label={`Abrir carrinho (${bagItemCount} itens)`}
+            >
+              <svg
+                width="15"
+                height="15"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                <path d="M6 2L3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4z" />
+                <line x1="3" y1="6" x2="21" y2="6" />
+                <path d="M16 10a4 4 0 0 1-8 0" />
+              </svg>
+              <span>Carrinho</span>
+              {bagItemCount > 0 && (
+                <span className="bag-count-badge tabular">{bagItemCount}</span>
+              )}
+            </button>
+
             <a
               href={generalWhatsappUrl}
               target="_blank"
@@ -887,19 +1129,39 @@ export default function App() {
               </h1>
               <p className="hero-sub">{heroProduct.heroSub}</p>
 
-              <div className="hero-actions">
+              <div className="hero-actions dual-cta-row">
                 <a
                   href={heroWhatsappUrl}
                   target="_blank"
                   rel="noopener noreferrer"
                   className="btn btn-primary btn-whatsapp"
+                  onClick={() => trackWhatsAppClick(heroProduct.id)}
                 >
                   <WhatsAppIcon size={18} />
                   <span>Fazer pedido pelo WhatsApp</span>
                 </a>
-                <a href="#kits" className="btn btn-ghost">
-                  Ver kits e preços
-                </a>
+                <button
+                  type="button"
+                  className="btn btn-primary btn-site-buy"
+                  onClick={() => addToBag(heroProduct.id, heroProduct.defaultKitId, 1)}
+                >
+                  <svg
+                    width="17"
+                    height="17"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    aria-hidden="true"
+                  >
+                    <path d="M6 2L3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4z" />
+                    <line x1="3" y1="6" x2="21" y2="6" />
+                    <path d="M16 10a4 4 0 0 1-8 0" />
+                  </svg>
+                  <span>Comprar pelo site</span>
+                </button>
               </div>
               <p className="wa-support-note wa-support-note-left">
                 {WHATSAPP_SUPPORT_NOTE}
@@ -962,11 +1224,17 @@ export default function App() {
           </div>
         </section>
 
-        {/* OFERTA RELÂMPAGO estilo Shopee */}
-        <FlashSaleSection
-          deals={FLASH_DEALS}
-          getDealUrl={getFlashDealWhatsappUrl}
-        />
+        {/* OFERTA RELÂMPAGO estilo Shopee (controlada pelo Painel Admin e desligada automaticamente ao acabar o prazo) */}
+        {isFlashSaleActive && (
+          <FlashSaleSection
+            deals={liveFlashDeals}
+            endsAt={flashSale.endsAt}
+            getDealUrl={getFlashDealWhatsappUrl}
+            onDealClick={() => trackWhatsAppClick('oferta_relampago')}
+            onBuyOnSite={(deal) => addToBag(deal.productId, deal.kitId, 1)}
+            onExpired={() => setFlashNowMs(Date.now())}
+          />
+        )}
 
         {/* COLEÇÃO: Os 2 Modelos CABIDE BOM lado a lado */}
         <section id="colecao" className="collection-section">
@@ -1003,16 +1271,42 @@ export default function App() {
                           </span>
                         </div>
                         <div className="product-card-cta-wrap">
-                          <a
-                            href={getProductWhatsappUrl(product)}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="btn btn-primary btn-full btn-whatsapp"
-                            aria-label={`Fazer pedido de ${product.name} pelo WhatsApp`}
-                          >
-                            <WhatsAppIcon size={17} />
-                            <span>Fazer pedido pelo WhatsApp</span>
-                          </a>
+                          <div className="dual-cta-row">
+                            <a
+                              href={getProductWhatsappUrl(product)}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="btn btn-primary btn-whatsapp"
+                              onClick={() => trackWhatsAppClick(product.id)}
+                              aria-label={`Fazer pedido de ${product.name} pelo WhatsApp`}
+                            >
+                              <WhatsAppIcon size={16} />
+                              <span>Fazer pedido pelo WhatsApp</span>
+                            </a>
+                            <button
+                              type="button"
+                              className="btn btn-primary btn-site-buy"
+                              onClick={() => addToBag(product.id, product.kits[0].id, 1)}
+                              aria-label={`Comprar ${product.name} pelo site`}
+                            >
+                              <svg
+                                width="16"
+                                height="16"
+                                viewBox="0 0 24 24"
+                                fill="none"
+                                stroke="currentColor"
+                                strokeWidth="2"
+                                strokeLinecap="round"
+                                strokeLinejoin="round"
+                                aria-hidden="true"
+                              >
+                                <path d="M6 2L3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4z" />
+                                <line x1="3" y1="6" x2="21" y2="6" />
+                                <path d="M16 10a4 4 0 0 1-8 0" />
+                              </svg>
+                              <span>Comprar pelo site</span>
+                            </button>
+                          </div>
                           <p className="wa-support-note">{WHATSAPP_SUPPORT_NOTE}</p>
                         </div>
                       </div>
@@ -1573,13 +1867,11 @@ export default function App() {
 
               <div className="order-price-row">
                 {(() => {
-                  const activeFlash = FLASH_DEALS.find(
-                    (d) => d.productId === selectedProduct.id && d.kitId === selectedKit.id
-                  );
+                  const activeFlash = activeSelectedFlashDeal;
                   return (
                     <>
                       <span className="order-price">
-                        {formatBRL(selectedKit.price * configQty)}
+                        {formatBRL(effectiveSelectedKitPrice * configQty)}
                       </span>
                       {activeFlash && (
                         <>
@@ -1595,11 +1887,11 @@ export default function App() {
                   );
                 })()}
                 <span className="order-unit-price tabular">
-                  {formatBRL(unitPrice)} / unidade
+                  {formatBRL(effectiveUnitPrice)} / unidade
                 </span>
-                {kitSavings > 0 && (
+                {effectiveKitSavings > 0 && (
                   <span className="order-savings tabular">
-                    Economize {formatBRL(kitSavings * configQty)}
+                    Economize {formatBRL(effectiveKitSavings * configQty)}
                   </span>
                 )}
               </div>
@@ -1609,6 +1901,10 @@ export default function App() {
                 <div className="kit-grid" role="radiogroup" aria-label="Tamanho do kit">
                   {selectedProduct.kits.map((kit) => {
                     const active = selectedKit.id === kit.id;
+                    const kitDisplayPrice = getEffectiveKitPrice(
+                      selectedProduct.id,
+                      kit
+                    );
                     return (
                       <button
                         key={kit.id}
@@ -1621,7 +1917,7 @@ export default function App() {
                         <div className="kit-option-top">
                           <span className="kit-option-name">{kit.label}</span>
                           <span className="kit-option-price">
-                            {formatBRL(kit.price)}
+                            {formatBRL(kitDisplayPrice)}
                           </span>
                         </div>
                         <span className="kit-option-sub">{kit.note}</span>
@@ -1674,17 +1970,48 @@ export default function App() {
                 </div>
               </div>
 
-              <a
-                href={selectedWhatsappUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="btn btn-primary btn-full btn-whatsapp"
-              >
-                <WhatsAppIcon size={18} />
-                <span>
-                  Fazer pedido pelo WhatsApp — {formatBRL(selectedTotalPrice)}
-                </span>
-              </a>
+              <div className="dual-cta-row">
+                <a
+                  href={selectedWhatsappUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="btn btn-primary btn-whatsapp"
+                  onClick={() =>
+                    trackWhatsAppClick(
+                      activeSelectedFlashDeal ? 'oferta_relampago' : selectedProduct.id
+                    )
+                  }
+                >
+                  <WhatsAppIcon size={17} />
+                  <span>
+                    Fazer pedido pelo WhatsApp
+                  </span>
+                </a>
+                <button
+                  type="button"
+                  className="btn btn-primary btn-site-buy"
+                  onClick={() => addToBag(selectedProduct.id, selectedKit.id, configQty)}
+                >
+                  <svg
+                    width="17"
+                    height="17"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    aria-hidden="true"
+                  >
+                    <path d="M6 2L3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4z" />
+                    <line x1="3" y1="6" x2="21" y2="6" />
+                    <path d="M16 10a4 4 0 0 1-8 0" />
+                  </svg>
+                  <span>
+                    Comprar pelo site — {formatBRL(selectedTotalPrice)}
+                  </span>
+                </button>
+              </div>
               <p className="wa-support-note">
                 {WHATSAPP_SUPPORT_NOTE}
               </p>
@@ -1992,16 +2319,43 @@ export default function App() {
             {formatBRL(selectedTotalPrice)}
           </span>
         </div>
-        <a
-          href={selectedWhatsappUrl}
-          target="_blank"
-          rel="noopener noreferrer"
-          className="btn btn-primary btn-whatsapp"
-        >
-          <WhatsAppIcon size={16} />
-          <span>Pedir no WhatsApp</span>
-        </a>
+        <div className="mobile-buy-actions">
+          <a
+            href={selectedWhatsappUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="btn btn-primary btn-whatsapp"
+            onClick={() =>
+              trackWhatsAppClick(
+                activeSelectedFlashDeal ? 'oferta_relampago' : selectedProduct.id
+              )
+            }
+          >
+            <WhatsAppIcon size={15} />
+            <span>WhatsApp</span>
+          </a>
+          <button
+            type="button"
+            className="btn btn-primary btn-site-buy"
+            onClick={() => addToBag(selectedProduct.id, selectedKit.id, configQty)}
+          >
+            <span>Comprar</span>
+          </button>
+        </div>
       </div>
+
+      <BagDrawer
+        open={bagOpen}
+        items={resolvedBagItems}
+        storeConfig={storeConfig}
+        currentUser={currentUser}
+        userAddresses={userAddresses}
+        authToken={authToken}
+        onClose={() => setBagOpen(false)}
+        onUpdateQty={updateBagQty}
+        onRemoveItem={removeBagItem}
+        onClearBag={clearBag}
+      />
 
       <VoiceAssistantModal
         open={voiceOpen}
@@ -2064,6 +2418,10 @@ export default function App() {
           setAdminEmail('');
         }}
         onPublicReviewsChanged={fetchPublicReviews}
+        onFlashSaleUpdated={(next) => {
+          setFlashSale(next);
+          setFlashNowMs(Date.now());
+        }}
       />
     </>
   );

@@ -1190,6 +1190,143 @@ function summarizeModerationCounts(list) {
   return counts;
 }
 
+const WHATSAPP_CLICKS_KEY = 'whatsapp_clicks_v1';
+const FLASH_SALE_CONFIG_KEY = 'flash_sale_config_v1';
+const ALLOWED_CLICK_PRODUCTS = new Set(['veludo', 'madeira', 'oferta_relampago']);
+const CLICK_RETENTION_MS = 35 * 24 * 60 * 60 * 1000;
+const MAX_STORED_CLICKS = 25000;
+const FLASH_SALE_NORMAL_PRICES = {
+  veludo: 119.9,
+  madeira: 129.9,
+};
+const FLASH_SALE_DEFAULTS = {
+  enabled: true,
+  veludoPrice: 89.9,
+  madeiraPrice: 99.9,
+  endsAt: null,
+  updatedAt: null,
+};
+
+function getBrazilDayStartMs(nowMs = Date.now()) {
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'America/Sao_Paulo',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).formatToParts(new Date(nowMs));
+  const y = Number(parts.find((p) => p.type === 'year')?.value);
+  const m = Number(parts.find((p) => p.type === 'month')?.value);
+  const d = Number(parts.find((p) => p.type === 'day')?.value);
+  // America/Sao_Paulo is UTC-03:00 (no DST since 2019)
+  return Date.UTC(y, m - 1, d, 3, 0, 0, 0);
+}
+
+function emptyClickBucket() {
+  return { veludo: 0, madeira: 0, oferta_relampago: 0, total: 0 };
+}
+
+function computeWhatsAppSummary(events, nowMs = Date.now()) {
+  const todayStart = getBrazilDayStartMs(nowMs);
+  const sevenDaysStart = nowMs - 7 * 24 * 60 * 60 * 1000;
+  const thirtyDaysStart = nowMs - 30 * 24 * 60 * 60 * 1000;
+
+  const today = emptyClickBucket();
+  const last7Days = emptyClickBucket();
+  const last30Days = emptyClickBucket();
+
+  if (Array.isArray(events)) {
+    for (const ev of events) {
+      if (!ev || typeof ev !== 'object') continue;
+      const t = Number(ev.t);
+      const p = ev.p;
+      if (!Number.isFinite(t) || !ALLOWED_CLICK_PRODUCTS.has(p)) continue;
+      if (t >= thirtyDaysStart) {
+        last30Days[p] += 1;
+        last30Days.total += 1;
+      }
+      if (t >= sevenDaysStart) {
+        last7Days[p] += 1;
+        last7Days.total += 1;
+      }
+      if (t >= todayStart) {
+        today[p] += 1;
+        today.total += 1;
+      }
+    }
+  }
+
+  return {
+    today,
+    last7Days,
+    last30Days,
+    updatedAt: new Date(nowMs).toISOString(),
+  };
+}
+
+function parseOfferPrice(raw, fallback, maxAllowed) {
+  if (raw === undefined || raw === null || raw === '') return { ok: true, value: fallback };
+  const normalized =
+    typeof raw === 'string' ? raw.trim().replace(',', '.') : raw;
+  const num = Number(normalized);
+  if (!Number.isFinite(num) || num <= 0 || num > maxAllowed) {
+    return { ok: false, value: fallback };
+  }
+  return { ok: true, value: Math.round(num * 100) / 100 };
+}
+
+function normalizeFlashSaleState(raw, nowMs = Date.now()) {
+  const src = raw && typeof raw === 'object' ? raw : {};
+  const enabled =
+    typeof src.enabled === 'boolean' ? src.enabled : FLASH_SALE_DEFAULTS.enabled;
+  const veludoCheck = parseOfferPrice(
+    src.veludoPrice,
+    FLASH_SALE_DEFAULTS.veludoPrice,
+    FLASH_SALE_NORMAL_PRICES.veludo
+  );
+  const madeiraCheck = parseOfferPrice(
+    src.madeiraPrice,
+    FLASH_SALE_DEFAULTS.madeiraPrice,
+    FLASH_SALE_NORMAL_PRICES.madeira
+  );
+  let endsAt = null;
+  let endsAtMs = null;
+  if (typeof src.endsAt === 'string' && src.endsAt.trim()) {
+    const parsed = Date.parse(src.endsAt.trim());
+    if (Number.isFinite(parsed)) {
+      endsAt = new Date(parsed).toISOString();
+      endsAtMs = parsed;
+    }
+  }
+  const expired = Boolean(enabled && endsAtMs !== null && endsAtMs <= nowMs);
+  const active = Boolean(enabled && !expired);
+  return {
+    enabled,
+    active,
+    expired,
+    veludoPrice: veludoCheck.ok ? veludoCheck.value : FLASH_SALE_DEFAULTS.veludoPrice,
+    madeiraPrice: madeiraCheck.ok ? madeiraCheck.value : FLASH_SALE_DEFAULTS.madeiraPrice,
+    veludoNormalPrice: FLASH_SALE_NORMAL_PRICES.veludo,
+    madeiraNormalPrice: FLASH_SALE_NORMAL_PRICES.madeira,
+    endsAt,
+    updatedAt: typeof src.updatedAt === 'string' ? src.updatedAt : null,
+    serverTime: new Date(nowMs).toISOString(),
+  };
+}
+
+async function loadWhatsAppClicks() {
+  const raw = await db.getStoreSetting(WHATSAPP_CLICKS_KEY);
+  return Array.isArray(raw) ? raw : [];
+}
+
+async function saveWhatsAppClicks(events, nowMs = Date.now()) {
+  const cutoff = nowMs - CLICK_RETENTION_MS;
+  const pruned = (Array.isArray(events) ? events : [])
+    .filter((ev) => ev && Number.isFinite(Number(ev.t)) && Number(ev.t) >= cutoff && ALLOWED_CLICK_PRODUCTS.has(ev.p))
+    .slice(-MAX_STORED_CLICKS);
+  await db.setStoreSetting(WHATSAPP_CLICKS_KEY, pruned);
+  return pruned;
+}
+
 function toPublicReview(review) {
   return {
     id: review.id,
@@ -1259,6 +1396,7 @@ async function startServer() {
   const chatRateLimiter = createRateLimiter({ windowMs: 60_000, max: 20 });
   const writeRateLimiter = createRateLimiter({ windowMs: 60_000, max: 30 });
   const reviewRateLimiter = createRateLimiter({ windowMs: 15 * 60_000, max: 3 });
+  const trackClickRateLimiter = createRateLimiter({ windowMs: 60_000, max: 60 });
   const authRateLimiter = createRateLimiter({ windowMs: 60_000, max: 20 });
   const loginRateLimiter = createRateLimiter({ windowMs: 5 * 60_000, max: 20 });
   const recentReviewDigests = new Map();
@@ -2447,6 +2585,28 @@ async function startServer() {
       return;
     }
 
+    let activeFlash = null;
+    try {
+      const savedFlash = await db.getStoreSetting(FLASH_SALE_CONFIG_KEY);
+      activeFlash = normalizeFlashSaleState(savedFlash, Date.now());
+    } catch {
+      activeFlash = normalizeFlashSaleState(null, Date.now());
+    }
+
+    const resolveAuthoritativeKitPrice = (prodId, kId, basePrice) => {
+      if (prodId === 'veludo' && kId === 'veludo-20') {
+        return activeFlash.active
+          ? activeFlash.veludoPrice
+          : activeFlash.veludoNormalPrice;
+      }
+      if (prodId === 'madeira' && kId === 'madeira-12') {
+        return activeFlash.active
+          ? activeFlash.madeiraPrice
+          : activeFlash.madeiraNormalPrice;
+      }
+      return basePrice;
+    };
+
     const items = [];
     for (const item of rawItems) {
       const productId = item?.productId;
@@ -2465,10 +2625,15 @@ async function startServer() {
         res.status(400).json({ error: 'Quantidade inválida no pedido.' });
         return;
       }
+      const authoritativePrice = resolveAuthoritativeKitPrice(
+        productId,
+        kitId,
+        officialKit.price
+      );
       const clientPrice = Number(item?.price);
       if (
         Number.isFinite(clientPrice) &&
-        Math.abs(clientPrice - officialKit.price) > 0.01
+        Math.abs(clientPrice - authoritativePrice) > 0.01
       ) {
         res.status(400).json({
           error: 'Preço divergente do catálogo oficial. Atualize a página e tente novamente.',
@@ -2482,7 +2647,7 @@ async function startServer() {
         label: officialKit.label,
         units: officialKit.units,
         qty,
-        price: Number(officialKit.price.toFixed(2)),
+        price: Number(authoritativePrice.toFixed(2)),
       });
     }
 
@@ -2844,6 +3009,122 @@ async function startServer() {
     } catch (err) {
       console.error('Admin delete review error:', err?.message || err);
       res.status(500).json({ error: 'Não foi possível excluir a avaliação.' });
+    }
+  });
+
+  // Anonymous WhatsApp order click counter (timestamp + product ONLY, zero personal data)
+  app.post('/api/track/whatsapp-click', trackClickRateLimiter, async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    if (!isAllowedMutationOrigin(req, allowedOrigins)) {
+      res.status(403).json({ error: 'Origem não autorizada.' });
+      return;
+    }
+    const product = String(req.body?.product ?? '').trim();
+    if (!ALLOWED_CLICK_PRODUCTS.has(product)) {
+      res.status(400).json({ error: 'Produto inválido.' });
+      return;
+    }
+    try {
+      const nowMs = Date.now();
+      const existing = await loadWhatsAppClicks();
+      existing.push({ t: nowMs, p: product });
+      await saveWhatsAppClicks(existing, nowMs);
+      res.status(204).end();
+    } catch (err) {
+      console.error('Track whatsapp click error:', err?.message || err);
+      res.status(500).json({ error: 'Não foi possível registrar o clique.' });
+    }
+  });
+
+  // Admin summary: anonymous WhatsApp order click totals (today, 7d, 30d)
+  app.get('/api/admin/summary', requireAdmin, async (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    try {
+      const events = await loadWhatsAppClicks();
+      res.json(computeWhatsAppSummary(events, Date.now()));
+    } catch (err) {
+      console.error('Admin summary error:', err?.message || err);
+      res.status(500).json({ error: 'Não foi possível carregar o resumo.' });
+    }
+  });
+
+  // Public flash sale state (auto-turns off when deadline passes)
+  app.get('/api/flash-sale', async (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    try {
+      const saved = await db.getStoreSetting(FLASH_SALE_CONFIG_KEY);
+      res.json(normalizeFlashSaleState(saved, Date.now()));
+    } catch (err) {
+      console.error('Get flash sale error:', err?.message || err);
+      res.status(500).json({ error: 'Não foi possível carregar a oferta relâmpago.' });
+    }
+  });
+
+  // Admin flash sale management (toggle on/off, offer prices, end datetime — zero stock controls)
+  app.get('/api/admin/flash-sale', requireAdmin, async (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    try {
+      const saved = await db.getStoreSetting(FLASH_SALE_CONFIG_KEY);
+      res.json(normalizeFlashSaleState(saved, Date.now()));
+    } catch (err) {
+      console.error('Admin get flash sale error:', err?.message || err);
+      res.status(500).json({ error: 'Não foi possível carregar a configuração da oferta.' });
+    }
+  });
+
+  app.put('/api/admin/flash-sale', requireAdmin, writeRateLimiter, async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const enabled = Boolean(req.body?.enabled);
+    const veludoCheck = parseOfferPrice(
+      req.body?.veludoPrice,
+      FLASH_SALE_DEFAULTS.veludoPrice,
+      FLASH_SALE_NORMAL_PRICES.veludo
+    );
+    const madeiraCheck = parseOfferPrice(
+      req.body?.madeiraPrice,
+      FLASH_SALE_DEFAULTS.madeiraPrice,
+      FLASH_SALE_NORMAL_PRICES.madeira
+    );
+
+    if (!veludoCheck.ok) {
+      res.status(400).json({
+        error: `Informe um preço de oferta válido para o Cabide de Veludo (até R$ ${FLASH_SALE_NORMAL_PRICES.veludo.toFixed(2).replace('.', ',')}).`,
+      });
+      return;
+    }
+    if (!madeiraCheck.ok) {
+      res.status(400).json({
+        error: `Informe um preço de oferta válido para o Cabide de Madeira (até R$ ${FLASH_SALE_NORMAL_PRICES.madeira.toFixed(2).replace('.', ',')}).`,
+      });
+      return;
+    }
+
+    let endsAt = null;
+    const rawEndsAt = req.body?.endsAt;
+    if (rawEndsAt !== null && rawEndsAt !== undefined && String(rawEndsAt).trim() !== '') {
+      const parsed = Date.parse(String(rawEndsAt).trim());
+      if (!Number.isFinite(parsed)) {
+        res.status(400).json({ error: 'Informe uma data e hora de término válida.' });
+        return;
+      }
+      endsAt = new Date(parsed).toISOString();
+    }
+
+    try {
+      const nowIso = new Date().toISOString();
+      const record = {
+        enabled,
+        veludoPrice: veludoCheck.value,
+        madeiraPrice: madeiraCheck.value,
+        endsAt,
+        updatedAt: nowIso,
+      };
+      await db.setStoreSetting(FLASH_SALE_CONFIG_KEY, record);
+      auditAdminAction('flash_sale_update', req, `enabled=${enabled}`);
+      res.json(normalizeFlashSaleState(record, Date.now()));
+    } catch (err) {
+      console.error('Admin update flash sale error:', err?.message || err);
+      res.status(500).json({ error: 'Não foi possível salvar a oferta relâmpago.' });
     }
   });
 

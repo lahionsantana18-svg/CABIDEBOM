@@ -6,7 +6,10 @@ import type {
 } from '../types/auth';
 import AdminMelhorEnvioTab from './AdminMelhorEnvioTab';
 import AdminReviewsTab from './AdminReviewsTab';
+import AdminSummaryTab from './AdminSummaryTab';
+import AdminFlashSaleTab from './AdminFlashSaleTab';
 import type { AdminReviewsCounts } from '../types/reviews';
+import type { FlashSaleConfig } from '../types/admin';
 
 interface AdminPanelModalProps {
   open: boolean;
@@ -17,6 +20,7 @@ interface AdminPanelModalProps {
   onAdminAuthSuccess: (payload: { token: string; email: string }) => void;
   onAdminLogout: () => void;
   onPublicReviewsChanged?: () => void;
+  onFlashSaleUpdated?: (config: FlashSaleConfig) => void;
 }
 
 const formatBRL = (value: number) =>
@@ -41,6 +45,7 @@ export default function AdminPanelModal({
   onAdminAuthSuccess,
   onAdminLogout,
   onPublicReviewsChanged,
+  onFlashSaleUpdated,
 }: AdminPanelModalProps) {
   const [setupStatus, setSetupStatus] = useState<AdminSetupStatus | null>(null);
   const [loadingSetup, setLoadingSetup] = useState(false);
@@ -69,7 +74,9 @@ export default function AdminPanelModal({
   const [editCpf, setEditCpf] = useState('');
   const [generatedResetCode, setGeneratedResetCode] = useState('');
   const [copiedReset, setCopiedReset] = useState(false);
-  const [activeTab, setActiveTab] = useState<'customers' | 'melhorenvio' | 'reviews'>('customers');
+  const [activeTab, setActiveTab] = useState<
+    'summary' | 'flashsale' | 'customers' | 'melhorenvio' | 'reviews'
+  >('summary');
   const [pendingReviewsCount, setPendingReviewsCount] = useState(0);
 
   const authHeaders = useCallback((): Record<string, string> => {
@@ -386,7 +393,7 @@ export default function AdminPanelModal({
     }
     setCustomers([]);
     setSelectedDetail(null);
-    setActiveTab('customers');
+    setActiveTab('summary');
     onAdminLogout();
   };
 
@@ -597,6 +604,24 @@ export default function AdminPanelModal({
                 <button
                   type="button"
                   role="tab"
+                  aria-selected={activeTab === 'summary'}
+                  className={`admin-tab${activeTab === 'summary' ? ' is-active' : ''}`}
+                  onClick={() => setActiveTab('summary')}
+                >
+                  Resumo
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={activeTab === 'flashsale'}
+                  className={`admin-tab${activeTab === 'flashsale' ? ' is-active' : ''}`}
+                  onClick={() => setActiveTab('flashsale')}
+                >
+                  Oferta relâmpago
+                </button>
+                <button
+                  type="button"
+                  role="tab"
                   aria-selected={activeTab === 'customers'}
                   className={`admin-tab${activeTab === 'customers' ? ' is-active' : ''}`}
                   onClick={() => setActiveTab('customers')}
@@ -630,7 +655,14 @@ export default function AdminPanelModal({
                 </button>
               </div>
 
-              {activeTab === 'melhorenvio' ? (
+              {activeTab === 'summary' ? (
+                <AdminSummaryTab authHeaders={authHeaders} />
+              ) : activeTab === 'flashsale' ? (
+                <AdminFlashSaleTab
+                  authHeaders={authHeaders}
+                  onFlashSaleUpdated={onFlashSaleUpdated}
+                />
+              ) : activeTab === 'melhorenvio' ? (
                 <AdminMelhorEnvioTab authHeaders={authHeaders} />
               ) : activeTab === 'reviews' ? (
                 <AdminReviewsTab
