@@ -1,17 +1,14 @@
-import { FormEvent, useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import gsap from 'gsap';
 import { ScrollTrigger } from 'gsap/ScrollTrigger';
 import Lenis from 'lenis';
-import QRCode from 'qrcode';
 import { initHeroCanvas } from './webgl/heroCanvas';
 import { initSpecsCanvas } from './webgl/specsCanvas';
-import PixSettingsModal from './components/PixSettingsModal';
-import MelhorEnvioModal from './components/MelhorEnvioModal';
 import CustomerAccountModal from './components/CustomerAccountModal';
 import AdminPanelModal from './components/AdminPanelModal';
 import FlashSaleSection, { type FlashDeal } from './components/FlashSaleSection';
 import ReviewsSection from './components/ReviewsSection';
-import OrdersDrawer from './components/OrdersDrawer';
+import ReviewModal from './components/ReviewModal';
 import { VoiceAssistantModal, VoiceHeroButton } from './components/VoiceAssistant';
 import type {
   AuthRole,
@@ -20,28 +17,24 @@ import type {
 } from './types/auth';
 import {
   EMPTY_REVIEW_STATS,
-  loadLocalOrders,
-  saveLocalOrders,
   type PublicReview,
   type ReviewStats,
-  type StoredOrderSummary,
 } from './types/reviews';
 import {
+  buildWhatsAppOrderUrl,
   fetchPublicStoreConfig,
   formatDisplayPixKey,
-  formatWhatsAppDigits,
+  formatDisplayWhatsApp,
   hasSavedStoreConfig,
-  isValidPaymentUrl,
   loadStoreConfig,
-  saveStoreConfig,
   type StorePaymentConfig,
 } from './config/store';
-import { buildPixPayload, normalizePixKey } from './utils/pix';
+import veludoEmUsoImg from './assets/images/veludo_em_uso_1798497792364.jpg';
+import madeiraEmUsoImg from './assets/images/madeira_em_uso_1798497792002.jpg';
 
 gsap.registerPlugin(ScrollTrigger);
 
 type ProductId = 'veludo' | 'madeira';
-type DrawerView = 'cart' | 'checkout' | 'confirmed';
 
 interface KitOption {
   id: string;
@@ -71,31 +64,6 @@ interface ProductDef {
   kits: KitOption[];
   specs: ProductSpec[];
   previewNote: string;
-}
-
-interface BagItem {
-  productId: ProductId;
-  productName: string;
-  image: string;
-  kitId: string;
-  label: string;
-  units: number;
-  price: number;
-  qty: number;
-}
-
-interface PendingPixOrder {
-  code: string;
-  customerName: string;
-  customerPhone: string;
-  addressLine: string;
-  city: string;
-  subtotal: number;
-  shipping: number;
-  total: number;
-  totalUnits: number;
-  itemsSummary: string;
-  pixPayload: string;
 }
 
 const PRODUCTS: ProductDef[] = [
@@ -342,6 +310,20 @@ const SHOWCASE_STAGES_BY_MODEL: Record<ProductId, ShowcaseStage[]> = {
 const formatBRL = (value: number) =>
   value.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
 
+function WhatsAppIcon({ size = 17 }: { size?: number }) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="currentColor"
+      aria-hidden="true"
+    >
+      <path d="M20.52 3.48A11.86 11.86 0 0 0 12.06 0C5.5 0 .16 5.34.16 11.9c0 2.1.55 4.15 1.59 5.95L0 24l6.33-1.66a11.85 11.85 0 0 0 5.73 1.46h.01c6.55 0 11.89-5.34 11.89-11.9 0-3.18-1.24-6.17-3.44-8.42zM12.07 21.8h-.01a9.87 9.87 0 0 1-5.03-1.38l-.36-.21-3.76.99 1-3.66-.24-.38a9.88 9.88 0 0 1-1.51-5.26c0-5.46 4.44-9.9 9.91-9.9 2.64 0 5.13 1.03 7 2.9a9.83 9.83 0 0 1 2.9 7c0 5.46-4.44 9.9-9.9 9.9zm5.43-7.41c-.3-.15-1.76-.87-2.04-.97-.27-.1-.47-.15-.67.15-.2.3-.77.97-.94 1.17-.17.2-.35.22-.65.07-.3-.15-1.26-.46-2.4-1.48-.89-.79-1.49-1.77-1.66-2.07-.17-.3-.02-.46.13-.61.13-.13.3-.35.45-.52.15-.17.2-.3.3-.5.1-.2.05-.37-.02-.52-.08-.15-.67-1.62-.92-2.22-.24-.58-.49-.5-.67-.51h-.57c-.2 0-.52.07-.8.37-.27.3-1.04 1.02-1.04 2.48s1.07 2.88 1.22 3.08c.15.2 2.1 3.2 5.08 4.49.71.31 1.26.49 1.69.62.71.23 1.36.2 1.87.12.57-.08 1.76-.72 2.01-1.42.25-.7.25-1.29.17-1.42-.07-.12-.27-.2-.57-.35z" />
+    </svg>
+  );
+}
+
 export default function App() {
   const [theme, setTheme] = useState<'light' | 'dark'>('light');
   const [heroProductId, setHeroProductId] = useState<ProductId>('veludo');
@@ -359,26 +341,10 @@ export default function App() {
   const [selectedProductId, setSelectedProductId] = useState<ProductId>('veludo');
   const [selectedKitId, setSelectedKitId] = useState<string>('veludo-20');
   const [configQty, setConfigQty] = useState<number>(1);
-  const [bag, setBag] = useState<BagItem[]>([]);
-  const [drawerOpen, setDrawerOpen] = useState<boolean>(false);
-  const [drawerView, setDrawerView] = useState<DrawerView>('cart');
-
-  const [customerName, setCustomerName] = useState<string>('');
-  const [customerPhone, setCustomerPhone] = useState<string>('');
-  const [customerZip, setCustomerZip] = useState<string>('');
-  const [customerAddress, setCustomerAddress] = useState<string>('');
-  const [customerCity, setCustomerCity] = useState<string>('');
-  const [paymentMethod, setPaymentMethod] = useState<'pix' | 'card'>('pix');
-  const [checkoutError, setCheckoutError] = useState<string>('');
-  const [pendingOrder, setPendingOrder] = useState<PendingPixOrder | null>(null);
-  const [qrDataUrl, setQrDataUrl] = useState<string>('');
-  const [copiedField, setCopiedField] = useState<'code' | 'key' | null>(null);
 
   const [storeConfig, setStoreConfig] = useState<StorePaymentConfig>(() =>
     loadStoreConfig()
   );
-  const [settingsOpen, setSettingsOpen] = useState<boolean>(false);
-  const [melhorEnvioOpen, setMelhorEnvioOpen] = useState<boolean>(false);
   const [accountOpen, setAccountOpen] = useState<boolean>(false);
   const [adminOpen, setAdminOpen] = useState<boolean>(false);
   const [authToken, setAuthToken] = useState<string>('');
@@ -388,10 +354,7 @@ export default function App() {
   const [adminEmail, setAdminEmail] = useState<string>('');
   const [pendingResetToken, setPendingResetToken] = useState<string>('');
   const [voiceOpen, setVoiceOpen] = useState<boolean>(false);
-  const [ordersOpen, setOrdersOpen] = useState<boolean>(false);
-  const [orders, setOrders] = useState<StoredOrderSummary[]>(() =>
-    loadLocalOrders()
-  );
+  const [reviewOpen, setReviewOpen] = useState<boolean>(false);
   const [reviews, setReviews] = useState<PublicReview[]>([]);
   const [reviewsStats, setReviewsStats] = useState<ReviewStats>(
     EMPTY_REVIEW_STATS
@@ -427,15 +390,6 @@ export default function App() {
     selectedKit.units * selectedProduct.unitBasePrice - selectedKit.price
   );
   const unitPrice = selectedKit.price / selectedKit.units;
-
-  const subtotal = bag.reduce((sum, item) => sum + item.price * item.qty, 0);
-  const totalKits = bag.reduce((sum, item) => sum + item.qty, 0);
-  const totalUnits = bag.reduce((sum, item) => sum + item.units * item.qty, 0);
-  const shippingCost = 0;
-  const orderTotal = subtotal;
-  const pendingDeliveryCount = orders.filter(
-    (o) => o.deliveryStatus === 'pending'
-  ).length;
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
@@ -496,36 +450,11 @@ export default function App() {
     }
   }, []);
 
-  // Pre-fill empty checkout fields from logged-in customer without overwriting user edits
-  useEffect(() => {
-    if (!currentUser || authRole !== 'customer') return;
-    setCustomerName((prev) => prev || currentUser.fullName);
-    setCustomerPhone(
-      (prev) => prev || currentUser.phone || currentUser.phoneRaw
-    );
-    const defaultAddr =
-      userAddresses.find((a) => a.isDefault) || userAddresses[0];
-    if (defaultAddr) {
-      setCustomerZip((prev) => prev || defaultAddr.cep);
-      setCustomerAddress((prev) => {
-        if (prev) return prev;
-        const comp = defaultAddr.complement
-          ? `, ${defaultAddr.complement}`
-          : '';
-        return `${defaultAddr.street}, ${defaultAddr.number}${comp} - ${defaultAddr.district}`;
-      });
-      setCustomerCity(
-        (prev) => prev || `${defaultAddr.city} - ${defaultAddr.state}`
-      );
-    }
-  }, [authRole, currentUser, userAddresses]);
-
-  useEffect(() => {
-    let cancelled = false;
+  const fetchPublicReviews = () => {
     fetch('/api/reviews')
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
-        if (!cancelled && data) {
+        if (data) {
           setReviews(Array.isArray(data.reviews) ? data.reviews : []);
           if (data.stats) setReviewsStats(data.stats as ReviewStats);
         }
@@ -534,77 +463,13 @@ export default function App() {
         // Keep honest empty state on network failure
       })
       .finally(() => {
-        if (!cancelled) setReviewsLoading(false);
+        setReviewsLoading(false);
       });
-    return () => {
-      cancelled = true;
-    };
+  };
+
+  useEffect(() => {
+    fetchPublicReviews();
   }, []);
-
-  useEffect(() => {
-    if (!ordersOpen || orders.length === 0) return;
-    let cancelled = false;
-    Promise.all(
-      orders.map((localOrder) =>
-        fetch(`/api/orders/${encodeURIComponent(localOrder.code)}`)
-          .then((res) => (res.ok ? res.json() : null))
-          .then((data) => (data?.order ? (data.order as StoredOrderSummary) : localOrder))
-          .catch(() => localOrder)
-      )
-    ).then((synced) => {
-      if (!cancelled) {
-        setOrders(synced);
-        saveLocalOrders(synced);
-      }
-    });
-    return () => {
-      cancelled = true;
-    };
-    // Intentionally sync only when opening the drawer
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [ordersOpen]);
-
-  useEffect(() => {
-    let cancelled = false;
-    const payload = pendingOrder?.pixPayload ?? '';
-    if (!payload) {
-      setQrDataUrl('');
-      return;
-    }
-    QRCode.toDataURL(payload, {
-      width: 420,
-      margin: 1,
-      errorCorrectionLevel: 'M',
-      color: { dark: '#141413', light: '#FFFFFF' },
-    })
-      .then((url) => {
-        if (!cancelled) setQrDataUrl(url);
-      })
-      .catch(() => {
-        if (!cancelled) setQrDataUrl('');
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [pendingOrder?.pixPayload]);
-
-  // Regenerate Pix payload live if owner saves their key while an order is waiting
-  useEffect(() => {
-    if (!pendingOrder || !storeConfig.pixKey.trim()) return;
-    const refreshedPayload = buildPixPayload({
-      key: storeConfig.pixKey,
-      keyType: storeConfig.pixKeyType,
-      merchantName: storeConfig.merchantName,
-      merchantCity: storeConfig.merchantCity,
-      amount: pendingOrder.total,
-      txid: pendingOrder.code,
-    });
-    if (refreshedPayload !== pendingOrder.pixPayload) {
-      setPendingOrder((prev) =>
-        prev ? { ...prev, pixPayload: refreshedPayload } : null
-      );
-    }
-  }, [storeConfig, pendingOrder]);
 
   useEffect(() => {
     const prefersReduced = window.matchMedia(
@@ -773,25 +638,14 @@ export default function App() {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         if (voiceOpen) setVoiceOpen(false);
+        else if (reviewOpen) setReviewOpen(false);
         else if (adminOpen) setAdminOpen(false);
         else if (accountOpen) setAccountOpen(false);
-        else if (melhorEnvioOpen) setMelhorEnvioOpen(false);
-        else if (settingsOpen) setSettingsOpen(false);
-        else if (ordersOpen) setOrdersOpen(false);
-        else if (drawerOpen) setDrawerOpen(false);
       }
     };
     document.addEventListener('keydown', onKeyDown);
     return () => document.removeEventListener('keydown', onKeyDown);
-  }, [
-    accountOpen,
-    adminOpen,
-    drawerOpen,
-    melhorEnvioOpen,
-    ordersOpen,
-    settingsOpen,
-    voiceOpen,
-  ]);
+  }, [accountOpen, adminOpen, reviewOpen, voiceOpen]);
 
   const selectStage = (idx: number) => {
     stageIdxRef.current = idx;
@@ -886,266 +740,66 @@ export default function App() {
     }
   };
 
-  const addSelectedToBag = () => {
-    setBag((prev) => {
-      const idx = prev.findIndex(
-        (item) =>
-          item.productId === selectedProduct.id && item.kitId === selectedKit.id
-      );
-      if (idx >= 0) {
-        const next = [...prev];
-        next[idx] = { ...next[idx], qty: next[idx].qty + configQty };
-        return next;
-      }
-      return [
-        ...prev,
-        {
-          productId: selectedProduct.id,
-          productName: selectedProduct.name,
-          image: selectedProduct.image,
-          kitId: selectedKit.id,
-          label: selectedKit.label,
-          units: selectedKit.units,
-          price: selectedKit.price,
-          qty: configQty,
-        },
-      ];
-    });
-    setConfigQty(1);
-    setDrawerView('cart');
-    setDrawerOpen(true);
+  const displayWhatsApp = formatDisplayWhatsApp(storeConfig.whatsapp);
+  const activeSelectedFlashDeal = FLASH_DEALS.find(
+    (d) => d.productId === selectedProduct.id && d.kitId === selectedKit.id
+  );
+  const selectedTotalPrice = selectedKit.price * configQty;
+  const selectedTotalUnits = selectedKit.units * configQty;
+
+  const generalWhatsappUrl = buildWhatsAppOrderUrl(
+    'Olá! Vim pelo site da CABIDE BOM e gostaria de fazer um pedido pelo WhatsApp.',
+    storeConfig.whatsapp
+  );
+
+  const heroWhatsappUrl = buildWhatsAppOrderUrl(
+    `Olá! Vim pelo site da CABIDE BOM e quero fazer um pedido de ${heroProduct.name} pelo WhatsApp.`,
+    storeConfig.whatsapp
+  );
+
+  const getFlashDealWhatsappUrl = (deal: FlashDeal) =>
+    buildWhatsAppOrderUrl(
+      `Olá! Quero aproveitar a Oferta Relâmpago da CABIDE BOM:\n` +
+        `• Produto: ${deal.name}\n` +
+        `• Kit: ${deal.kitLabel}\n` +
+        `• Valor promocional: ${formatBRL(deal.price)} (${deal.discountPct}% OFF)\n` +
+        `Gostaria de finalizar meu pedido por aqui.`,
+      storeConfig.whatsapp
+    );
+
+  const WHATSAPP_SUPPORT_NOTE =
+    'Atualizações do pedido pelo WhatsApp • Suporte 24 horas';
+
+  const getProductWhatsappUrl = (product: ProductDef) => {
+    const starterKit = product.kits[0];
+    return buildWhatsAppOrderUrl(
+      `Olá! Vim pelo site da CABIDE BOM e quero fazer um pedido:\n` +
+        `• Produto: ${product.name}\n` +
+        `• Kit: ${starterKit.label} (${starterKit.units} unidades)\n` +
+        `• Valor: ${formatBRL(starterKit.price)}\n` +
+        `Gostaria de finalizar meu pedido por aqui.`,
+      storeConfig.whatsapp
+    );
   };
 
-  const handleClaimFlashDeal = (deal: FlashDeal) => {
-    const product = getProductById(deal.productId);
-    const kit = product.kits.find((k) => k.id === deal.kitId);
-    if (!kit) return;
+  const selectedWhatsappUrl = buildWhatsAppOrderUrl(
+    `Olá! Vim pelo site da CABIDE BOM e gostaria de fazer meu pedido:\n` +
+      `• Produto: ${selectedProduct.name}\n` +
+      `• Kit: ${selectedKit.label}\n` +
+      `• Quantidade: ${configQty} ${configQty === 1 ? 'kit' : 'kits'} (${selectedTotalUnits} cabides)\n` +
+      `• Valor total: ${formatBRL(selectedTotalPrice)}${
+        activeSelectedFlashDeal
+          ? ` (Oferta Relâmpago -${activeSelectedFlashDeal.discountPct}%)`
+          : ''
+      }\n` +
+      `Pode me passar as orientações para finalizar?`,
+    storeConfig.whatsapp
+  );
 
-    setSelectedProductId(deal.productId);
-    setSelectedKitId(deal.kitId);
-    setBag((prev) => {
-      const idx = prev.findIndex(
-        (item) => item.productId === deal.productId && item.kitId === deal.kitId
-      );
-      if (idx >= 0) {
-        const next = [...prev];
-        next[idx] = { ...next[idx], qty: next[idx].qty + 1 };
-        return next;
-      }
-      return [
-        ...prev,
-        {
-          productId: product.id,
-          productName: product.name,
-          image: product.image,
-          kitId: kit.id,
-          label: kit.label,
-          units: kit.units,
-          price: deal.price,
-          qty: 1,
-        },
-      ];
-    });
-    setDrawerView('cart');
-    setDrawerOpen(true);
-  };
-
-  const updateBagQty = (idx: number, delta: number) => {
-    setBag((prev) => {
-      const next = [...prev];
-      const nextQty = next[idx].qty + delta;
-      if (nextQty <= 0) {
-        next.splice(idx, 1);
-      } else {
-        next[idx] = { ...next[idx], qty: nextQty };
-      }
-      return next;
-    });
-  };
-
-  const handleSaveStoreConfig = (next: StorePaymentConfig) => {
-    setStoreConfig(next);
-    saveStoreConfig(next);
-  };
-
-  const copyToClipboard = (text: string, field: 'code' | 'key') => {
-    if (!text) return;
-    navigator.clipboard?.writeText(text).catch(() => {});
-    setCopiedField(field);
-    window.setTimeout(() => {
-      setCopiedField((cur) => (cur === field ? null : cur));
-    }, 2000);
-  };
-
-  const upsertOrder = (nextOrder: StoredOrderSummary) => {
-    setOrders((prev) => {
-      const filtered = prev.filter((o) => o.code !== nextOrder.code);
-      const updated = [nextOrder, ...filtered].slice(0, 20);
-      saveLocalOrders(updated);
-      return updated;
-    });
-  };
-
-  const handleReviewPublished = (
-    review: PublicReview,
-    updatedOrder: StoredOrderSummary,
-    nextStats: ReviewStats
-  ) => {
-    upsertOrder(updatedOrder);
-    setReviews((prev) => [review, ...prev.filter((r) => r.id !== review.id)]);
-    setReviewsStats(nextStats);
-  };
-
-  const handleSubmitOrder = (e: FormEvent) => {
-    e.preventDefault();
-    if (!customerName.trim() || !customerPhone.trim() || !customerAddress.trim()) {
-      setCheckoutError('Preencha nome, telefone e endereço para gerar o Pix.');
-      return;
-    }
-    setCheckoutError('');
-    const codeNum = Math.floor(10000 + Math.random() * 89999);
-    const code = `CB${codeNum}`;
-    const cleanName = customerName.trim();
-    const firstName = cleanName.split(/\s+/)[0] || 'Cliente';
-    const cleanCity = customerCity.trim() || 'Não informado';
-    const itemsSummary = bag
-      .map((item) => `${item.qty}x ${item.productName} (${item.label})`)
-      .join(', ');
-    const pixPayload = storeConfig.pixKey.trim()
-      ? buildPixPayload({
-          key: storeConfig.pixKey,
-          keyType: storeConfig.pixKeyType,
-          merchantName: storeConfig.merchantName,
-          merchantCity: storeConfig.merchantCity,
-          amount: orderTotal,
-          txid: code,
-        })
-      : '';
-
-    const orderSnapshot: StoredOrderSummary = {
-      code,
-      firstName,
-      city: cleanCity,
-      items: bag.map((it) => ({
-        productId: it.productId,
-        productName: it.productName,
-        kitId: it.kitId,
-        label: it.label,
-        units: it.units,
-        qty: it.qty,
-        price: it.price,
-      })),
-      total: orderTotal,
-      createdAt: new Date().toISOString(),
-      deliveryStatus: 'pending',
-      receivedAt: null,
-      reviewedProductIds: [],
-    };
-
-    // Persist order summary on backend (auto-linked to logged-in customer; guest checkout preserved)
-    const orderHeaders: Record<string, string> = {
-      'Content-Type': 'application/json',
-    };
-    if (authToken) {
-      orderHeaders.Authorization = `Bearer ${authToken}`;
-    }
-    const defaultAddr =
-      authRole === 'customer'
-        ? userAddresses.find((a) => a.isDefault) || userAddresses[0]
-        : null;
-    const recipientPayload = {
-      name: cleanName,
-      phone: customerPhone.trim(),
-      email: authRole === 'customer' ? currentUser?.email || '' : '',
-      document: authRole === 'customer' ? currentUser?.cpf || '' : '',
-      address: defaultAddr?.street || customerAddress.trim(),
-      number: defaultAddr?.number || '',
-      complement: defaultAddr?.complement || '',
-      district: defaultAddr?.district || '',
-      city: defaultAddr?.city || cleanCity,
-      stateAbbr: defaultAddr?.state || '',
-      postalCode: customerZip.trim() || defaultAddr?.cep || '',
-    };
-
-    void fetch('/api/orders', {
-      method: 'POST',
-      credentials: 'include',
-      headers: orderHeaders,
-      body: JSON.stringify({
-        code: orderSnapshot.code,
-        firstName: orderSnapshot.firstName,
-        city: orderSnapshot.city,
-        items: orderSnapshot.items,
-        total: orderSnapshot.total,
-        recipient: recipientPayload,
-      }),
-    })
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data) => {
-        if (data?.order) {
-          upsertOrder(data.order as StoredOrderSummary);
-        }
-      })
-      .catch(() => {
-        // Local snapshot stays available in Meus pedidos
-      });
-
-    upsertOrder(orderSnapshot);
-
-    setPendingOrder({
-      code,
-      customerName: cleanName,
-      customerPhone: customerPhone.trim(),
-      addressLine: customerAddress.trim(),
-      city: cleanCity,
-      subtotal,
-      shipping: 0,
-      total: orderTotal,
-      totalUnits,
-      itemsSummary,
-      pixPayload,
-    });
-    setCopiedField(null);
-    setDrawerView('confirmed');
-  };
-
-  const openBag = () => {
-    setDrawerView(pendingOrder && bag.length === 0 ? 'confirmed' : 'cart');
-    setDrawerOpen(true);
-  };
-
-  const closeBag = () => {
-    setDrawerOpen(false);
-  };
-
-  const resetForNewOrder = () => {
-    setPendingOrder(null);
-    setBag([]);
-    setQrDataUrl('');
-    setDrawerView('cart');
-    setDrawerOpen(false);
-  };
-
-  const whatsappDigits = formatWhatsAppDigits(storeConfig.whatsapp);
-  const whatsappUrl =
-    pendingOrder && whatsappDigits
-      ? `https://wa.me/${whatsappDigits}?text=${encodeURIComponent(
-          `Olá! Fiz o pedido #${pendingOrder.code} na CABIDE BOM.\n` +
-            `Itens: ${pendingOrder.itemsSummary} (${pendingOrder.totalUnits} cabides)\n` +
-            `Total: ${formatBRL(pendingOrder.total)}\n` +
-            `Cliente: ${pendingOrder.customerName} (${pendingOrder.customerPhone})\n` +
-            `Entrega: ${pendingOrder.addressLine} - ${pendingOrder.city}\n` +
-            `Vou enviar o comprovante do Pix por aqui.`
-        )}`
-      : '';
   const hasPixKey = Boolean(storeConfig.pixKey.trim());
   const normalizedDisplayKey = hasPixKey
     ? formatDisplayPixKey(storeConfig.pixKey, storeConfig.pixKeyType)
     : '';
-  const normalizedCopyKey = hasPixKey
-    ? normalizePixKey(storeConfig.pixKey, storeConfig.pixKeyType)
-    : '';
-  const hasCardLink = isValidPaymentUrl(storeConfig.cardPaymentUrl);
 
   return (
     <>
@@ -1194,30 +848,22 @@ export default function App() {
             <button
               type="button"
               className="header-orders-btn"
-              onClick={() => setOrdersOpen(true)}
-              aria-label={`Abrir meus pedidos${
-                pendingDeliveryCount > 0
-                  ? ` (${pendingDeliveryCount} aguardando confirmação)`
-                  : ''
-              }`}
+              onClick={() => setReviewOpen(true)}
+              aria-label="Avaliar produto"
             >
-              <span>Pedidos</span>
-              {pendingDeliveryCount > 0 && (
-                <span className="header-orders-dot tabular">
-                  {pendingDeliveryCount}
-                </span>
-              )}
+              <span>Avaliar</span>
             </button>
 
-            <button
-              type="button"
-              className="header-action"
-              onClick={openBag}
-              aria-label={`Abrir sacola com ${totalKits} itens`}
+            <a
+              href={generalWhatsappUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="header-action header-whatsapp-action"
+              aria-label={`Fazer pedido pelo WhatsApp ${displayWhatsApp}`}
             >
-              <span>Sacola</span>
-              <span className="header-action-count">({totalKits})</span>
-            </button>
+              <WhatsAppIcon size={15} />
+              <span>Pedir no WhatsApp</span>
+            </a>
           </div>
         </div>
       </header>
@@ -1242,17 +888,22 @@ export default function App() {
               <p className="hero-sub">{heroProduct.heroSub}</p>
 
               <div className="hero-actions">
-                <button
-                  type="button"
-                  className="btn btn-primary"
-                  onClick={() => selectProduct(heroProduct.id, true)}
+                <a
+                  href={heroWhatsappUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="btn btn-primary btn-whatsapp"
                 >
-                  Escolher kit
-                </button>
-                <a href="#colecao" className="btn btn-ghost">
-                  Ver os 2 modelos
+                  <WhatsAppIcon size={18} />
+                  <span>Fazer pedido pelo WhatsApp</span>
+                </a>
+                <a href="#kits" className="btn btn-ghost">
+                  Ver kits e preços
                 </a>
               </div>
+              <p className="wa-support-note wa-support-note-left">
+                {WHATSAPP_SUPPORT_NOTE}
+              </p>
 
               <div className="hero-voice-row">
                 <VoiceHeroButton onClick={() => setVoiceOpen(true)} />
@@ -1261,7 +912,7 @@ export default function App() {
               <div className="hero-meta">
                 <span>A partir de {formatBRL(49.9)}</span>
                 <span aria-hidden="true">·</span>
-                <span>Frete grátis para qualquer valor</span>
+                <span>Pedido direto no WhatsApp {displayWhatsApp}</span>
                 <span aria-hidden="true">·</span>
                 <span className="tabular">
                   CNPJ {storeConfig.pixKeyType === 'cnpj' && normalizedDisplayKey ? normalizedDisplayKey : '66.336.797/0001-00'}
@@ -1312,7 +963,10 @@ export default function App() {
         </section>
 
         {/* OFERTA RELÂMPAGO estilo Shopee */}
-        <FlashSaleSection deals={FLASH_DEALS} onClaimDeal={handleClaimFlashDeal} />
+        <FlashSaleSection
+          deals={FLASH_DEALS}
+          getDealUrl={getFlashDealWhatsappUrl}
+        />
 
         {/* COLEÇÃO: Os 2 Modelos CABIDE BOM lado a lado */}
         <section id="colecao" className="collection-section">
@@ -1348,13 +1002,19 @@ export default function App() {
                             {formatBRL(startPrice)}
                           </span>
                         </div>
-                        <button
-                          type="button"
-                          className="btn btn-primary"
-                          onClick={() => selectProduct(product.id, true)}
-                        >
-                          Escolher kit
-                        </button>
+                        <div className="product-card-cta-wrap">
+                          <a
+                            href={getProductWhatsappUrl(product)}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="btn btn-primary btn-full btn-whatsapp"
+                            aria-label={`Fazer pedido de ${product.name} pelo WhatsApp`}
+                          >
+                            <WhatsAppIcon size={17} />
+                            <span>Fazer pedido pelo WhatsApp</span>
+                          </a>
+                          <p className="wa-support-note">{WHATSAPP_SUPPORT_NOTE}</p>
+                        </div>
                       </div>
                     </div>
                   </article>
@@ -2007,22 +1667,26 @@ export default function App() {
                   </div>
                 ))}
                 <div className="spec-row">
-                  <span className="spec-key">Pagamento</span>
+                  <span className="spec-key">Como pedir</span>
                   <span className="spec-val">
-                    {hasCardLink ? 'Pix direto ou cartão / boleto' : 'Pix direto (CNPJ)'}
+                    Atendimento e venda pelo WhatsApp {displayWhatsApp}
                   </span>
                 </div>
               </div>
 
-              <button
-                type="button"
-                className="btn btn-primary btn-full"
-                onClick={addSelectedToBag}
+              <a
+                href={selectedWhatsappUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="btn btn-primary btn-full btn-whatsapp"
               >
-                Adicionar à sacola — {formatBRL(selectedKit.price * configQty)}
-              </button>
-              <p className="order-trust">
-                Frete grátis para qualquer valor em todo o Brasil · Envio imediato
+                <WhatsAppIcon size={18} />
+                <span>
+                  Fazer pedido pelo WhatsApp — {formatBRL(selectedTotalPrice)}
+                </span>
+              </a>
+              <p className="wa-support-note">
+                {WHATSAPP_SUPPORT_NOTE}
               </p>
 
               <div
@@ -2073,7 +1737,7 @@ export default function App() {
                     <span className="guarantee-seal-verified">Selo verificado</span>
                   </div>
                   <p className="guarantee-seal-desc">
-                    Compre com tranquilidade: se não amar seus cabides, devolvemos seu dinheiro.
+                    Peça com tranquilidade: se não amar seus cabides, devolvemos seu dinheiro.
                     Estrutura reforçada feita para durar no dia a dia.
                   </p>
                   <div className="guarantee-seal-meta">
@@ -2104,12 +1768,177 @@ export default function App() {
           </div>
         </section>
 
-        {/* SEÇÃO 6: Avaliações Reais (liberadas após confirmação de entrega) */}
+        {/* SEÇÃO: Como funciona o rastreio e o envio? (depois de todos os produtos e antes do rodapé) */}
+        <section
+          id="rastreio-envio"
+          className="shipping-info-section"
+          aria-labelledby="rastreio-envio-title"
+        >
+          <div className="container">
+            <h2 id="rastreio-envio-title" className="section-title">
+              Como funciona o rastreio e o envio?
+            </h2>
+            <p className="section-sub">
+              Todo o acompanhamento do seu pedido acontece direto no WhatsApp{' '}
+              {displayWhatsApp}, com atendimento rápido e transparente.
+            </p>
+
+            <div className="shipping-info-grid">
+              <article className="shipping-step-card">
+                <span className="shipping-step-num">01</span>
+                <h3 className="shipping-step-title">Pedido pelo WhatsApp</h3>
+                <p className="shipping-step-desc">
+                  Escolha o modelo e a quantidade de cabides e finalize seu pedido
+                  diretamente na conversa com nossa equipe.
+                </p>
+              </article>
+
+              <article className="shipping-step-card">
+                <span className="shipping-step-num">02</span>
+                <h3 className="shipping-step-title">Preparação e envio</h3>
+                <p className="shipping-step-desc">
+                  Após a confirmação, embalamos seus cabides com proteção e
+                  realizamos o despacho com frete grátis para todo o Brasil.
+                </p>
+              </article>
+
+              <article className="shipping-step-card">
+                <span className="shipping-step-num">03</span>
+                <h3 className="shipping-step-title">Rastreio em tempo real</h3>
+                <p className="shipping-step-desc">
+                  Assim que o pacote é postado, você recebe o código de rastreio e
+                  cada atualização de entrega direto no seu WhatsApp.
+                </p>
+              </article>
+
+              <article className="shipping-step-card">
+                <span className="shipping-step-num">04</span>
+                <h3 className="shipping-step-title">Suporte 24 horas</h3>
+                <p className="shipping-step-desc">
+                  Precisa consultar prazo, endereço ou troca? Nosso suporte pelo
+                  WhatsApp {displayWhatsApp} está disponível 24 horas.
+                </p>
+              </article>
+            </div>
+          </div>
+        </section>
+
+        {/* BLOCO: Compre com tranquilidade (fotos dos cabides em uso e garantias claras) */}
+        <section
+          id="tranquilidade"
+          className="peace-section"
+          aria-labelledby="tranquilidade-title"
+        >
+          <div className="container">
+            <h2 id="tranquilidade-title" className="section-title">
+              Compre com tranquilidade
+            </h2>
+
+            <div className="peace-photos">
+              <figure className="peace-photo-card">
+                <div className="peace-photo-frame">
+                  <img
+                    src={veludoEmUsoImg}
+                    alt="Cabide de Veludo Preto CABIDE BOM em uso no guarda-roupa com camisas, blusa delicada e calça"
+                    className="peace-photo-img"
+                    loading="lazy"
+                  />
+                </div>
+                <figcaption className="peace-photo-caption">
+                  Cabide de Veludo Preto em uso
+                </figcaption>
+              </figure>
+
+              <figure className="peace-photo-card">
+                <div className="peace-photo-frame">
+                  <img
+                    src={madeiraEmUsoImg}
+                    alt="Cabide de Madeira Natural CABIDE BOM em uso no guarda-roupa com blazer, casaco e calça social"
+                    className="peace-photo-img"
+                    loading="lazy"
+                  />
+                </div>
+                <figcaption className="peace-photo-caption">
+                  Cabide de Madeira Natural em uso
+                </figcaption>
+              </figure>
+            </div>
+
+            <div className="peace-points">
+              <div className="peace-point">
+                <span className="peace-point-icon" aria-hidden="true">
+                  <WhatsAppIcon size={20} />
+                </span>
+                <p className="peace-point-text">
+                  Tire suas dúvidas pelo WhatsApp antes de comprar.
+                </p>
+              </div>
+
+              <div className="peace-point">
+                <span className="peace-point-icon" aria-hidden="true">
+                  <svg
+                    width="20"
+                    height="20"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  >
+                    <path d="M16.5 9.4 7.55 4.24" />
+                    <path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z" />
+                    <polyline points="3.29 7 12 12 20.71 7" />
+                    <line x1="12" y1="22" x2="12" y2="12" />
+                  </svg>
+                </span>
+                <p className="peace-point-text">
+                  Acompanhe seu pedido pelo WhatsApp.
+                </p>
+              </div>
+
+              <div className="peace-point">
+                <span className="peace-point-icon" aria-hidden="true">
+                  <svg
+                    width="20"
+                    height="20"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  >
+                    <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
+                    <path d="m9 12 2 2 4-4" />
+                  </svg>
+                </span>
+                <p className="peace-point-text">
+                  Arrependimento: até 7 dias após o recebimento para desistir da compra.
+                </p>
+              </div>
+            </div>
+
+            <div className="peace-cta-row">
+              <a
+                href={generalWhatsappUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="btn btn-primary btn-whatsapp"
+              >
+                <WhatsAppIcon size={17} />
+                <span>Tirar dúvidas no WhatsApp {displayWhatsApp}</span>
+              </a>
+            </div>
+          </div>
+        </section>
+
+        {/* SEÇÃO FINAL: Avaliações dos clientes (logo antes do rodapé) */}
         <ReviewsSection
           reviews={reviews}
           stats={reviewsStats}
           loading={reviewsLoading}
-          onOpenOrders={() => setOrdersOpen(true)}
+          onOpenReview={() => setReviewOpen(true)}
         />
       </main>
 
@@ -2126,26 +1955,20 @@ export default function App() {
             </span>
           </div>
           <div className="footer-right">
+            <a
+              href={generalWhatsappUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="footer-config-btn"
+            >
+              WhatsApp {displayWhatsApp}
+            </a>
             <button
               type="button"
               className="footer-config-btn"
               onClick={() => setAdminOpen(true)}
             >
               Painel Admin
-            </button>
-            <button
-              type="button"
-              className="footer-config-btn"
-              onClick={() => setMelhorEnvioOpen(true)}
-            >
-              Calcular frete
-            </button>
-            <button
-              type="button"
-              className="footer-config-btn"
-              onClick={() => setSettingsOpen(true)}
-            >
-              {hasPixKey ? 'Pix configurado' : 'Configurar Pix'}
             </button>
             <button
               type="button"
@@ -2166,494 +1989,29 @@ export default function App() {
             {selectedProduct.shortName} · {selectedKit.units} un
           </span>
           <span className="mobile-buy-price">
-            {formatBRL(selectedKit.price * configQty)}
+            {formatBRL(selectedTotalPrice)}
           </span>
         </div>
-        <button
-          type="button"
-          className="btn btn-primary"
-          onClick={addSelectedToBag}
+        <a
+          href={selectedWhatsappUrl}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="btn btn-primary btn-whatsapp"
         >
-          Adicionar
-        </button>
+          <WhatsAppIcon size={16} />
+          <span>Pedir no WhatsApp</span>
+        </a>
       </div>
-
-      {/* Sacola Lateral & Finalização */}
-      <div
-        className="drawer-backdrop"
-        hidden={!drawerOpen}
-        onClick={closeBag}
-      />
-      <aside
-        className="bag-drawer"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="drawer-title"
-        hidden={!drawerOpen}
-      >
-        <div className="drawer-header">
-          <h2 id="drawer-title" className="drawer-title">
-            {drawerView === 'cart'
-              ? 'Sacola'
-              : drawerView === 'checkout'
-              ? 'Dados de entrega'
-              : paymentMethod === 'pix'
-              ? 'Pagamento via Pix'
-              : 'Cartão / Boleto'}
-          </h2>
-          <button
-            type="button"
-            className="icon-btn"
-            aria-label="Fechar sacola"
-            onClick={closeBag}
-          >
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-              <path
-                d="M18 6L6 18M6 6L18 18"
-                stroke="currentColor"
-                strokeWidth="2"
-                strokeLinecap="round"
-              />
-            </svg>
-          </button>
-        </div>
-
-        {drawerView === 'cart' && bag.length > 0 && (
-          <div className="shipping-bar-wrap">
-            <span>Frete grátis liberado para qualquer valor em todo o Brasil.</span>
-            <div className="shipping-track">
-              <div className="shipping-fill" style={{ width: '100%' }} />
-            </div>
-          </div>
-        )}
-
-        <div className="drawer-body">
-          {drawerView === 'cart' && bag.length === 0 && (
-            <div className="drawer-empty">
-              <p>Sua sacola está vazia.</p>
-              <a
-                href="#kits"
-                className="btn btn-primary"
-                onClick={closeBag}
-              >
-                Escolher um kit
-              </a>
-            </div>
-          )}
-
-          {drawerView === 'cart' &&
-            bag.map((item, idx) => (
-              <div key={`${item.productId}-${item.kitId}`} className="bag-item">
-                <img
-                  src={item.image}
-                  alt={item.productName}
-                  className="bag-item-thumb"
-                />
-                <div className="bag-item-info">
-                  <div className="bag-item-name">{item.productName}</div>
-                  <div className="bag-item-meta tabular">
-                    {item.label} ({item.units * item.qty} un no total)
-                  </div>
-                  <div className="bag-item-row">
-                    <div className="bag-qty-row">
-                      <button
-                        type="button"
-                        className="qty-btn"
-                        aria-label="Remover um kit"
-                        onClick={() => updateBagQty(idx, -1)}
-                      >
-                        −
-                      </button>
-                      <span className="bag-qty">{item.qty}</span>
-                      <button
-                        type="button"
-                        className="qty-btn"
-                        aria-label="Adicionar um kit"
-                        onClick={() => updateBagQty(idx, 1)}
-                      >
-                        +
-                      </button>
-                    </div>
-                    <span className="bag-item-subtotal">
-                      {formatBRL(item.price * item.qty)}
-                    </span>
-                  </div>
-                </div>
-              </div>
-            ))}
-
-          {drawerView === 'checkout' && (
-            <form
-              id="checkout-form"
-              className="checkout-form"
-              onSubmit={handleSubmitOrder}
-            >
-              <div className="field-group">
-                <label className="field-label" htmlFor="buyer-name">
-                  Nome completo
-                </label>
-                <input
-                  id="buyer-name"
-                  type="text"
-                  className="field-input"
-                  value={customerName}
-                  onChange={(e) => setCustomerName(e.target.value)}
-                  placeholder="Ex: Mariana Souza"
-                  required
-                />
-              </div>
-
-              <div className="field-row">
-                <div className="field-group">
-                  <label className="field-label" htmlFor="buyer-phone">
-                    WhatsApp / Telefone
-                  </label>
-                  <input
-                    id="buyer-phone"
-                    type="tel"
-                    className="field-input"
-                    value={customerPhone}
-                    onChange={(e) => setCustomerPhone(e.target.value)}
-                    placeholder="(11) 99999-0000"
-                    required
-                  />
-                </div>
-                <div className="field-group">
-                  <div className="admin-detail-head">
-                    <label className="field-label" htmlFor="buyer-zip">
-                      CEP
-                    </label>
-                    <button
-                      type="button"
-                      className="link-btn"
-                      onClick={() => setMelhorEnvioOpen(true)}
-                    >
-                      Consultar prazo
-                    </button>
-                  </div>
-                  <input
-                    id="buyer-zip"
-                    type="text"
-                    className="field-input"
-                    value={customerZip}
-                    onChange={(e) => setCustomerZip(e.target.value)}
-                    placeholder="00000-000"
-                  />
-                </div>
-              </div>
-
-              <div className="field-group">
-                <label className="field-label" htmlFor="buyer-address">
-                  Endereço de entrega
-                </label>
-                <input
-                  id="buyer-address"
-                  type="text"
-                  className="field-input"
-                  value={customerAddress}
-                  onChange={(e) => setCustomerAddress(e.target.value)}
-                  placeholder="Rua, número e complemento"
-                  required
-                />
-              </div>
-
-              <div className="field-group">
-                <label className="field-label" htmlFor="buyer-city">
-                  Cidade / UF
-                </label>
-                <input
-                  id="buyer-city"
-                  type="text"
-                  className="field-input"
-                  value={customerCity}
-                  onChange={(e) => setCustomerCity(e.target.value)}
-                  placeholder="São Paulo - SP"
-                />
-              </div>
-
-              {checkoutError && (
-                <p className="checkout-error" role="alert">
-                  {checkoutError}
-                </p>
-              )}
-            </form>
-          )}
-
-          {drawerView === 'confirmed' && pendingOrder && (
-            <div className="pix-panel">
-              <div className="pix-status-row">
-                <span className="confirmed-code">Pedido #{pendingOrder.code}</span>
-                <span>
-                  {paymentMethod === 'pix'
-                    ? hasPixKey
-                      ? 'Aguardando Pix'
-                      : 'Pix não configurado'
-                    : hasCardLink
-                    ? 'Aguardando pagamento'
-                    : 'Link pendente'}
-                </span>
-              </div>
-
-              <div
-                className="segmented-control"
-                role="tablist"
-                aria-label="Forma de pagamento"
-              >
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={paymentMethod === 'pix'}
-                  className={`seg-btn${paymentMethod === 'pix' ? ' is-active' : ''}`}
-                  onClick={() => setPaymentMethod('pix')}
-                >
-                  Pix instantâneo
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={paymentMethod === 'card'}
-                  className={`seg-btn${paymentMethod === 'card' ? ' is-active' : ''}`}
-                  onClick={() => setPaymentMethod('card')}
-                >
-                  Cartão / Boleto
-                </button>
-              </div>
-
-              {paymentMethod === 'pix' ? (
-                hasPixKey ? (
-                  <>
-                    <div className="pix-qr-card">
-                      {qrDataUrl && (
-                        <img
-                          src={qrDataUrl}
-                          alt={`QR Code Pix do pedido ${pendingOrder.code}`}
-                          className="pix-qr-img"
-                        />
-                      )}
-                      <span className="pix-amount">
-                        {formatBRL(pendingOrder.total)}
-                      </span>
-                      <span className="pix-merchant">
-                        {storeConfig.merchantName} · {storeConfig.merchantCity}
-                      </span>
-                    </div>
-
-                    <div className="pix-code-box">
-                      <label className="field-label" htmlFor="pix-copy-paste">
-                        Pix Copia e Cola (cai direto na conta do CNPJ)
-                      </label>
-                      <textarea
-                        id="pix-copy-paste"
-                        className="pix-code-input"
-                        rows={3}
-                        readOnly
-                        value={pendingOrder.pixPayload}
-                      />
-                      <button
-                        type="button"
-                        className="btn btn-primary btn-full"
-                        onClick={() => copyToClipboard(pendingOrder.pixPayload, 'code')}
-                      >
-                        {copiedField === 'code'
-                          ? 'Código Pix copiado'
-                          : 'Copiar código Pix'}
-                      </button>
-                      <div className="pix-key-row">
-                        <span className="pix-key-val">
-                          {storeConfig.pixKeyType.toUpperCase()}: {normalizedDisplayKey}
-                        </span>
-                        <button
-                          type="button"
-                          className="link-btn"
-                          onClick={() => copyToClipboard(normalizedCopyKey, 'key')}
-                        >
-                          {copiedField === 'key' ? 'Copiado' : 'Copiar chave'}
-                        </button>
-                      </div>
-                    </div>
-                  </>
-                ) : (
-                  <div className="pix-notice">
-                    <strong>Configure sua chave Pix para liberar o pagamento.</strong>
-                    <button
-                      type="button"
-                      className="btn btn-primary btn-full"
-                      onClick={() => setSettingsOpen(true)}
-                    >
-                      Configurar chave Pix agora
-                    </button>
-                  </div>
-                )
-              ) : hasCardLink ? (
-                <div className="pix-notice">
-                  <strong>Pagamento seguro por cartão ou boleto</strong>
-                  <p>
-                    Você será direcionado ao link oficial de pagamento da loja
-                    para concluir {formatBRL(pendingOrder.total)}.
-                  </p>
-                  <a
-                    href={storeConfig.cardPaymentUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="btn btn-primary btn-full"
-                  >
-                    Pagar {formatBRL(pendingOrder.total)} com cartão / boleto
-                  </a>
-                </div>
-              ) : (
-                <div className="pix-notice">
-                  <strong>Cartão e boleto ainda sem link cadastrado.</strong>
-                  <p>
-                    Por enquanto, o recebimento direto na conta do CNPJ{' '}
-                    <span className="tabular">{normalizedDisplayKey}</span> está
-                    ativo via Pix instantâneo. Para habilitar cartão e boleto na
-                    mesma conta, cadastre um link do Mercado Pago, Asaas,
-                    InfinitePay ou PagBank nas configurações.
-                  </p>
-                  <button
-                    type="button"
-                    className="btn btn-primary btn-full"
-                    onClick={() => setPaymentMethod('pix')}
-                  >
-                    Pagar agora via Pix
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn-ghost btn-full"
-                    onClick={() => setSettingsOpen(true)}
-                  >
-                    Adicionar link de cartão / boleto
-                  </button>
-                </div>
-              )}
-
-              <div className="confirmed-summary">
-                <div className="drawer-summary-line">
-                  <span>Itens</span>
-                  <span>{pendingOrder.itemsSummary}</span>
-                </div>
-                <div className="drawer-summary-line">
-                  <span>Destino</span>
-                  <span>{pendingOrder.city}</span>
-                </div>
-                <div className="drawer-summary-line">
-                  <span>Frete</span>
-                  <span className="tabular">Grátis</span>
-                </div>
-              </div>
-
-              <button
-                type="button"
-                className="btn btn-primary btn-full"
-                onClick={() => {
-                  setDrawerOpen(false);
-                  setOrdersOpen(true);
-                }}
-              >
-                Acompanhar e confirmar recebimento
-              </button>
-
-              {whatsappUrl && (
-                <a
-                  href={whatsappUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="btn btn-ghost btn-full"
-                >
-                  Enviar comprovante no WhatsApp
-                </a>
-              )}
-
-              <button
-                type="button"
-                className="link-btn"
-                onClick={resetForNewOrder}
-              >
-                Concluir e limpar sacola
-              </button>
-            </div>
-          )}
-        </div>
-
-        {drawerView === 'cart' && bag.length > 0 && (
-          <div className="drawer-footer">
-            <div className="drawer-summary-line">
-              <span>Total de peças</span>
-              <span className="tabular">{totalUnits} cabides</span>
-            </div>
-            <div className="drawer-summary-line">
-              <span>Frete</span>
-              <span className="tabular">Grátis</span>
-            </div>
-            <div className="drawer-total-row">
-              <span>Total</span>
-              <span className="drawer-total">{formatBRL(orderTotal)}</span>
-            </div>
-            <button
-              type="button"
-              className="btn btn-primary btn-full"
-              onClick={() => setDrawerView('checkout')}
-            >
-              Continuar para entrega
-            </button>
-          </div>
-        )}
-
-        {drawerView === 'checkout' && (
-          <div className="drawer-footer">
-            <div className="drawer-total-row">
-              <span>Total a pagar</span>
-              <span className="drawer-total">{formatBRL(orderTotal)}</span>
-            </div>
-            <button
-              type="submit"
-              form="checkout-form"
-              className="btn btn-primary btn-full"
-            >
-              {hasPixKey ? 'Gerar pagamento Pix' : 'Revisar pagamento Pix'}
-            </button>
-            <button
-              type="button"
-              className="btn btn-ghost btn-full"
-              onClick={() => setDrawerView('cart')}
-            >
-              Voltar à sacola
-            </button>
-          </div>
-        )}
-      </aside>
-
-      <PixSettingsModal
-        open={settingsOpen}
-        config={storeConfig}
-        onSave={handleSaveStoreConfig}
-        onClose={() => setSettingsOpen(false)}
-      />
 
       <VoiceAssistantModal
         open={voiceOpen}
         onClose={() => setVoiceOpen(false)}
       />
 
-      <OrdersDrawer
-        open={ordersOpen}
-        orders={orders}
-        onClose={() => setOrdersOpen(false)}
-        onOrderUpdated={upsertOrder}
-        onReviewPublished={handleReviewPublished}
-      />
-
-      <MelhorEnvioModal
-        open={melhorEnvioOpen}
-        onClose={() => setMelhorEnvioOpen(false)}
-        bagItems={bag.map((it) => ({
-          productId: it.productId,
-          kitId: it.kitId,
-          qty: it.qty,
-          units: it.units,
-          price: it.price,
-        }))}
-        defaultPostalCode={customerZip}
+      <ReviewModal
+        open={reviewOpen}
+        authToken={authToken}
+        onClose={() => setReviewOpen(false)}
       />
 
       <CustomerAccountModal
@@ -2681,11 +2039,9 @@ export default function App() {
         onTokenRotated={(nextToken) => setAuthToken(nextToken)}
         initialResetToken={pendingResetToken}
         onInitialResetTokenConsumed={() => setPendingResetToken('')}
-        onOpenOrdersDrawer={(linkedOrders) => {
-          if (linkedOrders && linkedOrders.length > 0) {
-            linkedOrders.forEach((ord) => upsertOrder(ord));
-          }
-          setOrdersOpen(true);
+        onOpenOrdersDrawer={() => {
+          setAccountOpen(false);
+          setReviewOpen(true);
         }}
       />
 
@@ -2707,6 +2063,7 @@ export default function App() {
           setAuthRole(null);
           setAdminEmail('');
         }}
+        onPublicReviewsChanged={fetchPublicReviews}
       />
     </>
   );

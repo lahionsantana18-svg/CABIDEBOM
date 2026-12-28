@@ -30,8 +30,32 @@ export interface PublicReview {
   authorName: string;
   city: string;
   comment: string;
+  photoUrl?: string;
   createdAt: string;
-  verified: true;
+  verified: boolean;
+}
+
+export type ReviewModerationStatus = 'pending' | 'approved' | 'rejected';
+
+export interface AdminReviewItem {
+  id: string;
+  productId: ReviewProductId;
+  productName: string;
+  rating: number;
+  authorName: string;
+  customerEmail?: string;
+  comment: string;
+  photoUrl?: string;
+  status: ReviewModerationStatus;
+  createdAt: string;
+  reviewedAt?: string | null;
+}
+
+export interface AdminReviewsCounts {
+  pending: number;
+  approved: number;
+  rejected: number;
+  total: number;
 }
 
 export interface ReviewStats {

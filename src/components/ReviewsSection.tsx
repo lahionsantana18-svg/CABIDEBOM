@@ -10,7 +10,7 @@ interface ReviewsSectionProps {
   reviews: PublicReview[];
   stats: ReviewStats;
   loading: boolean;
-  onOpenOrders: () => void;
+  onOpenReview: () => void;
 }
 
 type ReviewFilter = 'all' | ReviewProductId;
@@ -51,7 +51,7 @@ export default function ReviewsSection({
   reviews,
   stats,
   loading,
-  onOpenOrders,
+  onOpenReview,
 }: ReviewsSectionProps) {
   const [filter, setFilter] = useState<ReviewFilter>('all');
 
@@ -70,19 +70,19 @@ export default function ReviewsSection({
       <div className="container">
         <div className="reviews-header">
           <div>
-            <h2 className="section-title">Avaliações reais.</h2>
+            <h2 className="section-title">Avaliações dos clientes</h2>
             <p className="section-sub">
-              Apenas clientes que receberam o pedido e confirmaram a entrega
-              podem publicar uma avaliação. Sem comentários artificiais.
+              Avaliações enviadas por clientes e revisadas antes da publicação
+              para evitar spam e conteúdo impróprio.
             </p>
           </div>
 
           <button
             type="button"
-            className="btn btn-ghost"
-            onClick={onOpenOrders}
+            className="btn btn-primary"
+            onClick={onOpenReview}
           >
-            Já recebi meu pedido · Avaliar
+            Avaliar
           </button>
         </div>
 
@@ -178,22 +178,21 @@ export default function ReviewsSection({
             </div>
             <h3 className="reviews-empty-title">
               {filter === 'all'
-                ? 'Espaço reservado para avaliações reais.'
+                ? 'Seja o primeiro a avaliar.'
                 : `Nenhuma avaliação de ${
                     filter === 'veludo' ? 'Veludo Preto' : 'Madeira Natural'
                   } ainda.`}
             </h3>
             <p className="reviews-empty-text">
-              Não exibimos notas nem comentários fictícios. Assim que você
-              receber sua encomenda, acesse <strong>Meus pedidos</strong>,
-              confirme o recebimento e libere a avaliação do produto comprado.
+              Não exibimos notas nem comentários fictícios. Recebeu seus cabides?
+              Envie sua avaliação em segundos.
             </p>
             <button
               type="button"
               className="btn btn-primary"
-              onClick={onOpenOrders}
+              onClick={onOpenReview}
             >
-              Confirmar recebimento e avaliar
+              Avaliar
             </button>
           </div>
         ) : (
@@ -207,7 +206,17 @@ export default function ReviewsSection({
                   </span>
                 </div>
 
-                <p className="review-comment">{review.comment}</p>
+                {review.comment && (
+                  <p className="review-comment">{review.comment}</p>
+                )}
+
+                {review.photoUrl && (
+                  <img
+                    src={review.photoUrl}
+                    alt={`Foto do ${review.productName} enviada por ${review.authorName}`}
+                    className="review-card-photo"
+                  />
+                )}
 
                 <div className="review-card-footer">
                   <div className="review-author-wrap">
@@ -219,9 +228,6 @@ export default function ReviewsSection({
                   <div className="review-meta-line">
                     <span className="review-product-tag">
                       {review.productName}
-                    </span>
-                    <span className="review-verified-tag">
-                      Compra verificada
                     </span>
                   </div>
                 </div>

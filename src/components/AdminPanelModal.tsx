@@ -5,6 +5,8 @@ import type {
   AdminSetupStatus,
 } from '../types/auth';
 import AdminMelhorEnvioTab from './AdminMelhorEnvioTab';
+import AdminReviewsTab from './AdminReviewsTab';
+import type { AdminReviewsCounts } from '../types/reviews';
 
 interface AdminPanelModalProps {
   open: boolean;
@@ -14,6 +16,7 @@ interface AdminPanelModalProps {
   onClose: () => void;
   onAdminAuthSuccess: (payload: { token: string; email: string }) => void;
   onAdminLogout: () => void;
+  onPublicReviewsChanged?: () => void;
 }
 
 const formatBRL = (value: number) =>
@@ -37,6 +40,7 @@ export default function AdminPanelModal({
   onClose,
   onAdminAuthSuccess,
   onAdminLogout,
+  onPublicReviewsChanged,
 }: AdminPanelModalProps) {
   const [setupStatus, setSetupStatus] = useState<AdminSetupStatus | null>(null);
   const [loadingSetup, setLoadingSetup] = useState(false);
@@ -65,7 +69,8 @@ export default function AdminPanelModal({
   const [editCpf, setEditCpf] = useState('');
   const [generatedResetCode, setGeneratedResetCode] = useState('');
   const [copiedReset, setCopiedReset] = useState(false);
-  const [activeTab, setActiveTab] = useState<'customers' | 'melhorenvio'>('customers');
+  const [activeTab, setActiveTab] = useState<'customers' | 'melhorenvio' | 'reviews'>('customers');
+  const [pendingReviewsCount, setPendingReviewsCount] = useState(0);
 
   const authHeaders = useCallback((): Record<string, string> => {
     const headers: Record<string, string> = {};
@@ -132,6 +137,17 @@ export default function AdminPanelModal({
     void fetchSetupStatus();
     if (authRole === 'admin') {
       void fetchCustomers(searchQuery);
+      void fetch('/api/admin/reviews?status=pending', {
+        credentials: 'include',
+        headers: authHeaders(),
+      })
+        .then((res) => (res.ok ? res.json() : null))
+        .then((data) => {
+          if (data?.counts) {
+            setPendingReviewsCount(Number(data.counts.pending || 0));
+          }
+        })
+        .catch(() => {});
     }
     // Intentionally run when modal opens or authRole becomes admin
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -598,6 +614,15 @@ export default function AdminPanelModal({
                 </button>
                 <button
                   type="button"
+                  role="tab"
+                  aria-selected={activeTab === 'reviews'}
+                  className={`admin-tab${activeTab === 'reviews' ? ' is-active' : ''}`}
+                  onClick={() => setActiveTab('reviews')}
+                >
+                  Avaliações{pendingReviewsCount > 0 ? ` (${pendingReviewsCount})` : ''}
+                </button>
+                <button
+                  type="button"
                   className="btn btn-ghost me-compact-btn admin-logout-btn"
                   onClick={handleLogoutClick}
                 >
@@ -607,6 +632,14 @@ export default function AdminPanelModal({
 
               {activeTab === 'melhorenvio' ? (
                 <AdminMelhorEnvioTab authHeaders={authHeaders} />
+              ) : activeTab === 'reviews' ? (
+                <AdminReviewsTab
+                  authHeaders={authHeaders}
+                  onCountsChange={(counts: AdminReviewsCounts) =>
+                    setPendingReviewsCount(counts.pending)
+                  }
+                  onPublicReviewsChanged={onPublicReviewsChanged}
+                />
               ) : (
                 <>
               <div className="admin-toolbar">

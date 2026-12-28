@@ -9,18 +9,19 @@ export interface StorePaymentConfig {
   cardPaymentUrl: string;
 }
 
+export const DEFAULT_WHATSAPP_DIGITS = '5511932343284';
+export const DEFAULT_WHATSAPP_DISPLAY = '(11) 93234-3284';
+
 /**
- * Dados oficiais de recebimento da loja.
- * O Pix cai diretamente na conta vinculada ao CNPJ 66.336.797/0001-00.
- * Para cartão/boleto na mesma conta, informe um link de pagamento hospedado
- * (ex: Mercado Pago, Asaas, InfinitePay, PagBank ou Stripe) em `cardPaymentUrl`.
+ * Dados oficiais da loja.
+ * Os pedidos são finalizados diretamente pelo WhatsApp oficial (11) 93234-3284.
  */
 export const DEFAULT_STORE_CONFIG: StorePaymentConfig = {
   pixKeyType: 'cnpj',
   pixKey: '66.336.797/0001-00',
   merchantName: 'CABIDE BOM',
   merchantCity: 'SAO PAULO',
-  whatsapp: '',
+  whatsapp: DEFAULT_WHATSAPP_DIGITS,
   cardPaymentUrl: '',
 };
 
@@ -46,8 +47,8 @@ export function loadStoreConfig(): StorePaymentConfig {
           ? parsed.merchantCity
           : DEFAULT_STORE_CONFIG.merchantCity,
       whatsapp:
-        typeof parsed.whatsapp === 'string'
-          ? parsed.whatsapp
+        typeof parsed.whatsapp === 'string' && parsed.whatsapp.trim()
+          ? parsed.whatsapp.trim()
           : DEFAULT_STORE_CONFIG.whatsapp,
       cardPaymentUrl:
         typeof parsed.cardPaymentUrl === 'string'
@@ -106,7 +107,10 @@ export async function fetchPublicStoreConfig(): Promise<StorePaymentConfig | nul
         typeof data.merchantCity === 'string' && data.merchantCity.trim()
           ? data.merchantCity.trim()
           : DEFAULT_STORE_CONFIG.merchantCity,
-      whatsapp: typeof data.whatsapp === 'string' ? data.whatsapp.trim() : '',
+      whatsapp:
+        typeof data.whatsapp === 'string' && data.whatsapp.trim()
+          ? data.whatsapp.trim()
+          : DEFAULT_STORE_CONFIG.whatsapp,
       cardPaymentUrl: cardUrl,
     };
   } catch {
@@ -132,6 +136,24 @@ export function formatWhatsAppDigits(raw: string): string {
     return `55${digits}`;
   }
   return digits;
+}
+
+export function formatDisplayWhatsApp(raw?: string): string {
+  const digits = formatWhatsAppDigits(raw || DEFAULT_WHATSAPP_DIGITS);
+  const local = digits.startsWith('55') && digits.length >= 12 ? digits.slice(2) : digits;
+  if (local.length === 11) {
+    return `(${local.slice(0, 2)}) ${local.slice(2, 7)}-${local.slice(7)}`;
+  }
+  if (local.length === 10) {
+    return `(${local.slice(0, 2)}) ${local.slice(2, 6)}-${local.slice(6)}`;
+  }
+  return DEFAULT_WHATSAPP_DISPLAY;
+}
+
+export function buildWhatsAppOrderUrl(message: string, rawPhone?: string): string {
+  const digits =
+    formatWhatsAppDigits(rawPhone || DEFAULT_WHATSAPP_DIGITS) || DEFAULT_WHATSAPP_DIGITS;
+  return `https://wa.me/${digits}?text=${encodeURIComponent(message)}`;
 }
 
 export function formatDisplayPixKey(key: string, type: PixKeyType): string {

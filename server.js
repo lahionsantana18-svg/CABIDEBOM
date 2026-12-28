@@ -125,9 +125,10 @@ Informações oficiais da CABIDE BOM (use exatamente estes dados para dúvidas s
    - Envio imediato após confirmação do pagamento.
    - Após confirmar o recebimento da encomenda em "Meus pedidos", o cliente pode avaliar o produto comprado.
 
-4. Pagamento:
-   - Pix instantâneo direto para o CNPJ 66.336.797/0001-00 (QR Code e Copia e Cola gerados automaticamente na sacola).
-   - Cartão de crédito ou boleto ficam disponíveis quando a loja ativa o link oficial de pagamento no checkout.
+4. Como pedir e pagamento:
+   - Todos os pedidos são finalizados diretamente pelo WhatsApp oficial da CABIDE BOM: (11) 93234-3284 (https://wa.me/5511932343284).
+   - O cliente escolhe o modelo e o kit no site, clica em "Pedir pelo WhatsApp" e conclui atendimento, pagamento e envio direto por lá.
+   - Não há carrinho nem checkout no site; direcione sempre o cliente para o WhatsApp (11) 93234-3284 para fechar o pedido.
 
 5. Garantia:
    - 30 dias de satisfação garantida (troca ou reembolso sem burocracia).
@@ -263,7 +264,7 @@ function buildPublicStoreConfig() {
     pixKey: (String(process.env.STORE_PIX_KEY ?? '').trim() || '66.336.797/0001-00').slice(0, 120),
     merchantName: (String(process.env.STORE_MERCHANT_NAME ?? '').trim() || 'CABIDE BOM').slice(0, 25),
     merchantCity: (String(process.env.STORE_MERCHANT_CITY ?? '').trim() || 'SAO PAULO').slice(0, 15),
-    whatsapp: String(process.env.STORE_WHATSAPP ?? '').trim().slice(0, 25),
+    whatsapp: (String(process.env.STORE_WHATSAPP ?? '').trim() || '5511932343284').slice(0, 25),
     cardPaymentUrl: sanitizeHttpsUrl(process.env.STORE_CARD_PAYMENT_URL),
   };
 }
@@ -347,10 +348,40 @@ const meStartTickets = (globalOAuthStore.__melhorEnvioStartTickets ??=
   new Map());
 const meSessions = (globalOAuthStore.__melhorEnvioSessions ??= new Map());
 
+function cleanEnvValue(raw) {
+  const original = String(raw ?? '');
+  let cleaned = original.trim();
+  const hadOuterQuotes =
+    cleaned.length >= 2 &&
+    ((cleaned.startsWith('"') && cleaned.endsWith('"')) ||
+      (cleaned.startsWith("'") && cleaned.endsWith("'")));
+  if (hadOuterQuotes) {
+    cleaned = cleaned.slice(1, -1).trim();
+  }
+  return {
+    value: cleaned,
+    hadWhitespaceOrQuotes: original !== cleaned || hadOuterQuotes,
+  };
+}
+
+function getMelhorEnvioCredentials() {
+  const idInfo = cleanEnvValue(process.env.MELHOR_ENVIO_CLIENT_ID);
+  const secretInfo = cleanEnvValue(process.env.MELHOR_ENVIO_CLIENT_SECRET);
+  return {
+    clientId: idInfo.value,
+    clientSecret: secretInfo.value,
+    clientIdPresent: Boolean(idInfo.value),
+    clientIdLength: idInfo.value.length,
+    clientIdIsNumeric: /^\d+$/.test(idInfo.value),
+    clientIdHadWhitespaceOrQuotes: idInfo.hadWhitespaceOrQuotes,
+    clientSecretPresent: Boolean(secretInfo.value),
+    clientSecretLength: secretInfo.value.length,
+    clientSecretHadWhitespaceOrQuotes: secretInfo.hadWhitespaceOrQuotes,
+  };
+}
+
 function isMelhorEnvioSandbox() {
-  return String(process.env.MELHOR_ENVIO_SANDBOX ?? '')
-    .trim()
-    .toLowerCase() === 'true';
+  return cleanEnvValue(process.env.MELHOR_ENVIO_SANDBOX).value.toLowerCase() === 'true';
 }
 
 function getMelhorEnvioBaseUrl() {
@@ -359,8 +390,8 @@ function getMelhorEnvioBaseUrl() {
     : 'https://www.melhorenvio.com.br';
 }
 
-function getMelhorEnvioRedirectUri() {
-  const explicit = String(process.env.MELHOR_ENVIO_REDIRECT_URI ?? '').trim();
+function getMelhorEnvioRedirectUriInfo() {
+  const explicit = cleanEnvValue(process.env.MELHOR_ENVIO_REDIRECT_URI).value;
   if (explicit) {
     try {
       const parsed = new URL(explicit);
@@ -368,26 +399,32 @@ function getMelhorEnvioRedirectUri() {
         !isProd &&
         (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1');
       if (parsed.protocol === 'https:' || isSafeLocal) {
-        return parsed.toString();
+        return { uri: parsed.toString(), source: 'MELHOR_ENVIO_REDIRECT_URI' };
       }
     } catch {
       // Fall through to APP_URL / canonical default
     }
   }
-  const appUrl = String(process.env.APP_URL ?? '')
-    .trim()
-    .replace(/\/+$/, '');
+  const appUrl = cleanEnvValue(process.env.APP_URL)
+    .value.replace(/\/+$/, '');
   if (appUrl) {
     try {
       const parsed = new URL(appUrl);
       if (parsed.protocol === 'https:' || !isProd) {
-        return `${parsed.origin}${MELHOR_ENVIO_CALLBACK_PATH}`;
+        return {
+          uri: `${parsed.origin}${MELHOR_ENVIO_CALLBACK_PATH}`,
+          source: 'APP_URL',
+        };
       }
     } catch {
       // Fall through to canonical default
     }
   }
-  return MELHOR_ENVIO_DEFAULT_REDIRECT_URI;
+  return { uri: MELHOR_ENVIO_DEFAULT_REDIRECT_URI, source: 'default' };
+}
+
+function getMelhorEnvioRedirectUri() {
+  return getMelhorEnvioRedirectUriInfo().uri;
 }
 
 function getMelhorEnvioExpectedOrigin() {
@@ -399,8 +436,38 @@ function getMelhorEnvioExpectedOrigin() {
 }
 
 function getMelhorEnvioUserAgent() {
-  const raw = String(process.env.MELHOR_ENVIO_USER_AGENT ?? '').trim();
+  const raw = cleanEnvValue(process.env.MELHOR_ENVIO_USER_AGENT).value;
   return raw ? raw.slice(0, 120) : 'CABIDE BOM (contato@cabidebom.com.br)';
+}
+
+const KNOWN_OAUTH_ERRORS = new Set([
+  'invalid_client',
+  'invalid_grant',
+  'invalid_request',
+  'invalid_scope',
+  'unauthorized_client',
+  'unsupported_grant_type',
+  'access_denied',
+]);
+
+function mapMelhorEnvioOAuthError(rawErrorCode, redirectUri) {
+  const code = typeof rawErrorCode === 'string' && KNOWN_OAUTH_ERRORS.has(rawErrorCode)
+    ? rawErrorCode
+    : '';
+  switch (code) {
+    case 'invalid_client':
+      return 'O Melhor Envio recusou a autenticação do aplicativo (invalid_client). Confirme se MELHOR_ENVIO_CLIENT_ID e MELHOR_ENVIO_CLIENT_SECRET foram copiados do mesmo aplicativo na Área Dev. do Sandbox (sem misturar Produção e Sandbox e sem espaços/aspas extras) e se o Secret não foi regenerado.';
+    case 'invalid_grant':
+      return `O código de autorização expirou, já foi usado ou a URL de callback não confere com o app no Sandbox (${redirectUri}). Inicie a conexão novamente pelo Painel Admin.`;
+    case 'invalid_request':
+      return `Parâmetros OAuth2 inválidos (invalid_request). Confirme se a URL de callback no app Sandbox é exatamente: ${redirectUri}`;
+    case 'invalid_scope':
+      return 'Escopo OAuth2 inválido (invalid_scope). Revise MELHOR_ENVIO_SCOPES.';
+    case 'unauthorized_client':
+      return 'Este aplicativo não está autorizado para o fluxo authorization_code no Melhor Envio.';
+    default:
+      return 'Não foi possível validar o código com o Melhor Envio. Confira as credenciais do Sandbox e a URL de callback cadastrada.';
+  }
 }
 
 function isAllowedMutationOrigin(req, allowedOrigins) {
@@ -480,9 +547,9 @@ function extractMelhorEnvioError(payload, fallback) {
 const MELHOR_ENVIO_TOKEN_KEY = 'melhorenvio_oauth_token_enc';
 
 function getMelhorEnvioEncryptionKey() {
-  const secret = String(process.env.MELHOR_ENVIO_CLIENT_SECRET ?? '').trim();
-  if (!secret) return null;
-  return crypto.createHash('sha256').update(`cabidebom-me:${secret}`).digest();
+  const { clientSecret } = getMelhorEnvioCredentials();
+  if (!clientSecret) return null;
+  return crypto.createHash('sha256').update(`cabidebom-me:${clientSecret}`).digest();
 }
 
 function encryptMeTokenPayload(payload) {
@@ -545,31 +612,36 @@ async function persistActiveMelhorEnvioSession(entry) {
 }
 
 async function refreshMelhorEnvioSession(session) {
-  const clientId = String(process.env.MELHOR_ENVIO_CLIENT_ID ?? '').trim();
-  const clientSecret = String(process.env.MELHOR_ENVIO_CLIENT_SECRET ?? '').trim();
+  const { clientId, clientSecret } = getMelhorEnvioCredentials();
   if (!clientId || !clientSecret || !session?.refreshToken) return null;
 
   const baseUrl = session.sandbox
     ? 'https://sandbox.melhorenvio.com.br'
     : 'https://www.melhorenvio.com.br';
   try {
+    const formBody = new URLSearchParams({
+      grant_type: 'refresh_token',
+      client_id: clientId,
+      client_secret: clientSecret,
+      refresh_token: session.refreshToken,
+    }).toString();
     const resp = await fetch(`${baseUrl}/oauth/token`, {
       method: 'POST',
       headers: {
         Accept: 'application/json',
-        'Content-Type': 'application/json',
+        'Content-Type': 'application/x-www-form-urlencoded',
         'User-Agent': getMelhorEnvioUserAgent(),
       },
-      body: JSON.stringify({
-        grant_type: 'refresh_token',
-        client_id: clientId,
-        client_secret: clientSecret,
-        refresh_token: session.refreshToken,
-      }),
+      body: formBody,
       signal: AbortSignal.timeout(12_000),
     });
     const tokenData = await resp.json().catch(() => null);
     if (!resp.ok || typeof tokenData?.access_token !== 'string' || !tokenData.access_token) {
+      const safeErr =
+        typeof tokenData?.error === 'string' && KNOWN_OAUTH_ERRORS.has(tokenData.error)
+          ? tokenData.error
+          : 'unknown';
+      console.error(`Melhor Envio token refresh failed: HTTP ${resp.status} error=${safeErr}`);
       return null;
     }
     const expiresInSec = Number(tokenData.expires_in);
@@ -1054,6 +1126,70 @@ function createLoginAttemptTracker({ maxFailures = 8, windowMs = 10 * 60_000 } =
   };
 }
 
+const CUSTOMER_REVIEWS_V2_KEY = 'customer_reviews_v2';
+const MAX_REVIEW_PHOTO_BYTES = 1_500_000;
+const VALID_REVIEW_STATUSES = new Set(['pending', 'approved', 'rejected']);
+
+function sanitizeReviewPhotoDataUrl(raw) {
+  if (raw === undefined || raw === null || raw === '') return { ok: true, value: '' };
+  if (typeof raw !== 'string') {
+    return { ok: false, error: 'Formato de foto inválido.' };
+  }
+  const trimmed = raw.trim();
+  if (!trimmed) return { ok: true, value: '' };
+  const match = /^data:(image\/(?:jpeg|png|webp));base64,([A-Za-z0-9+/=]+)$/.exec(trimmed);
+  if (!match) {
+    return { ok: false, error: 'Envie uma foto válida em JPG, PNG ou WebP.' };
+  }
+  const mime = match[1];
+  const base64Data = match[2];
+  let buf;
+  try {
+    buf = Buffer.from(base64Data, 'base64');
+  } catch {
+    return { ok: false, error: 'Não foi possível ler a imagem enviada.' };
+  }
+  if (buf.length < 16 || buf.length > MAX_REVIEW_PHOTO_BYTES) {
+    return { ok: false, error: 'A foto deve ter no máximo 1,5 MB.' };
+  }
+  // Verify actual image magic bytes so non-image payloads cannot spoof MIME headers
+  const isJpeg = buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff;
+  const isPng =
+    buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47;
+  const isWebp =
+    buf.toString('ascii', 0, 4) === 'RIFF' &&
+    buf.toString('ascii', 8, 12) === 'WEBP';
+  if (
+    (mime === 'image/jpeg' && !isJpeg) ||
+    (mime === 'image/png' && !isPng) ||
+    (mime === 'image/webp' && !isWebp)
+  ) {
+    return { ok: false, error: 'O arquivo enviado não corresponde a uma imagem válida.' };
+  }
+  return { ok: true, value: `data:${mime};base64,${base64Data}` };
+}
+
+async function loadModeratedReviews() {
+  const raw = await db.getStoreSetting(CUSTOMER_REVIEWS_V2_KEY);
+  return Array.isArray(raw) ? raw : [];
+}
+
+async function saveModeratedReviews(list) {
+  const trimmed = Array.isArray(list) ? list.slice(0, 500) : [];
+  await db.setStoreSetting(CUSTOMER_REVIEWS_V2_KEY, trimmed);
+  return trimmed;
+}
+
+function summarizeModerationCounts(list) {
+  const counts = { pending: 0, approved: 0, rejected: 0, total: list.length };
+  for (const r of list) {
+    if (r.status === 'approved') counts.approved += 1;
+    else if (r.status === 'rejected') counts.rejected += 1;
+    else counts.pending += 1;
+  }
+  return counts;
+}
+
 function toPublicReview(review) {
   return {
     id: review.id,
@@ -1061,10 +1197,11 @@ function toPublicReview(review) {
     productName: PRODUCT_NAMES[review.productId] || review.productName,
     rating: review.rating,
     authorName: review.authorName,
-    city: review.city,
-    comment: review.comment,
+    city: review.city || '',
+    comment: review.comment || '',
+    ...(review.photoUrl ? { photoUrl: review.photoUrl } : {}),
     createdAt: review.createdAt,
-    verified: true,
+    verified: Boolean(review.verified),
   };
 }
 
@@ -1121,8 +1258,12 @@ async function startServer() {
   const apiRateLimiter = createRateLimiter({ windowMs: 60_000, max: 120 });
   const chatRateLimiter = createRateLimiter({ windowMs: 60_000, max: 20 });
   const writeRateLimiter = createRateLimiter({ windowMs: 60_000, max: 30 });
+  const reviewRateLimiter = createRateLimiter({ windowMs: 15 * 60_000, max: 3 });
   const authRateLimiter = createRateLimiter({ windowMs: 60_000, max: 20 });
   const loginRateLimiter = createRateLimiter({ windowMs: 5 * 60_000, max: 20 });
+  const recentReviewDigests = new Map();
+  const REVIEW_DEDUP_WINDOW_MS = 30 * 60_000;
+  const MAX_PENDING_REVIEWS = 100;
   const loginAttempts = createLoginAttemptTracker({
     maxFailures: 8,
     windowMs: 10 * 60_000,
@@ -1215,7 +1356,13 @@ async function startServer() {
   });
 
   app.use('/api', apiRateLimiter);
-  app.use(express.json({ limit: '16kb' }));
+  app.use((req, res, next) => {
+    if (req.method === 'POST' && req.path === '/api/reviews') {
+      express.json({ limit: '2mb' })(req, res, next);
+      return;
+    }
+    express.json({ limit: '16kb' })(req, res, next);
+  });
   app.use(express.urlencoded({ extended: false, limit: '16kb' }));
 
   app.get('/api/health', (_req, res) => {
@@ -1519,6 +1666,72 @@ async function startServer() {
         return;
       }
       console.error('Register error:', err?.message || err);
+      res.status(500).json({ error: 'Não foi possível criar sua conta agora.' });
+    }
+  });
+
+  // Lightweight account creation used by the review flow (no CPF/address required)
+  app.post('/api/auth/register-quick', authRateLimiter, async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const fullName = cleanText(req.body?.fullName, 120);
+    const email = normalizeEmail(req.body?.email);
+    const password = typeof req.body?.password === 'string' ? req.body.password : '';
+
+    if (fullName.length < 2) {
+      res.status(400).json({ error: 'Informe seu nome.' });
+      return;
+    }
+    if (!email) {
+      res.status(400).json({ error: 'Informe um e-mail válido.' });
+      return;
+    }
+    if (password.length < 8 || password.length > 128) {
+      res.status(400).json({ error: 'A senha precisa ter pelo menos 8 caracteres.' });
+      return;
+    }
+
+    try {
+      const existing = await db.findCustomerByEmail(email);
+      if (existing) {
+        res.status(409).json({
+          error: 'Já existe uma conta com este e-mail. Use a opção Entrar.',
+        });
+        return;
+      }
+
+      const customerId = createEntityId('cus');
+      const created = await db.createCustomer(
+        {
+          id: customerId,
+          fullName,
+          email,
+          phone: '',
+          cpf: null,
+          passwordHash: hashPassword(password),
+        },
+        null
+      );
+
+      const token = await issueSession(res, {
+        role: 'customer',
+        userId: created.id,
+        email: created.email,
+      });
+
+      res.status(201).json({
+        token,
+        role: 'customer',
+        user: toPublicCustomer(created),
+        addresses: [],
+      });
+    } catch (err) {
+      if (err?.code === 'ER_DUP_ENTRY') {
+        res.status(409).json({
+          error: 'Já existe uma conta com este e-mail. Use a opção Entrar.',
+        });
+        return;
+      }
+      console.error('Quick register error:', err?.message || err);
       res.status(500).json({ error: 'Não foi possível criar sua conta agora.' });
     }
   });
@@ -2383,10 +2596,34 @@ async function startServer() {
     res.setHeader('Cache-Control', 'no-store');
     const productFilter = String(req.query?.productId ?? '').trim();
     try {
-      const { all, filtered } = await db.listReviews(productFilter);
+      const { all: legacyAll } = await db.listReviews('');
+      const moderated = await loadModeratedReviews();
+      const approvedNew = moderated
+        .filter((r) => r && r.status === 'approved')
+        .map((r) => ({
+          id: r.id,
+          productId: r.productId,
+          productName: PRODUCT_NAMES[r.productId] || r.productName,
+          rating: Number(r.rating),
+          authorName: r.authorName,
+          city: '',
+          comment: r.comment || '',
+          photoUrl: r.photoUrl || '',
+          createdAt: r.createdAt,
+          verified: Boolean(r.verified),
+        }));
+
+      const combinedAll = [...approvedNew, ...legacyAll].sort((a, b) =>
+        String(b.createdAt).localeCompare(String(a.createdAt))
+      );
+      const filtered =
+        productFilter === 'veludo' || productFilter === 'madeira'
+          ? combinedAll.filter((r) => r.productId === productFilter)
+          : combinedAll;
+
       res.json({
         reviews: filtered.map(toPublicReview),
-        stats: computeReviewStats(all),
+        stats: computeReviewStats(combinedAll),
       });
     } catch (err) {
       console.error('List reviews error:', err?.message || err);
@@ -2394,91 +2631,219 @@ async function startServer() {
     }
   });
 
-  app.post('/api/reviews', writeRateLimiter, async (req, res) => {
-    const orderCode = normalizeOrderCode(req.body?.orderCode);
-    const productId = req.body?.productId;
-    const rating = Number(req.body?.rating);
-    const authorName = sanitizeText(req.body?.authorName, 40);
-    const city = sanitizeText(req.body?.city, 40);
-    const comment = sanitizeText(req.body?.comment, 600);
-
-    if (!orderCode) {
-      res.status(400).json({ error: 'Código de pedido inválido.' });
+  // Public review submission — saved as pending until admin approves, with silent anti-spam checks
+  app.post('/api/reviews', reviewRateLimiter, async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    if (!isAllowedMutationOrigin(req, allowedOrigins)) {
+      res.status(403).json({ error: 'Origem não autorizada.' });
       return;
     }
+
+    const silentOk = () =>
+      res.status(201).json({
+        ok: true,
+        status: 'pending',
+        message: 'Obrigado pela sua avaliação!',
+      });
+
+    // 1. Invisible honeypot trap (real users leave it blank)
+    if (String(req.body?.website ?? '').trim() !== '') {
+      silentOk();
+      return;
+    }
+
+    // 2. Minimum form fill time check (stops instant automated POST scripts)
+    const elapsedMs = Number(req.body?.elapsedMs);
+    if (!Number.isFinite(elapsedMs) || elapsedMs < 1500) {
+      silentOk();
+      return;
+    }
+
+    const productId = req.body?.productId;
+    const rating = Number(req.body?.rating);
+    const comment = sanitizeText(req.body?.comment ?? '', 600);
+    const photoCheck = sanitizeReviewPhotoDataUrl(req.body?.photoDataUrl);
+
     if (productId !== 'veludo' && productId !== 'madeira') {
-      res.status(400).json({ error: 'Modelo de produto inválido.' });
+      res.status(400).json({ error: 'Selecione o cabide que você recebeu.' });
       return;
     }
     if (!Number.isInteger(rating) || rating < 1 || rating > 5) {
       res.status(400).json({ error: 'Escolha uma nota de 1 a 5 estrelas.' });
       return;
     }
-    if (authorName.length < 2) {
-      res.status(400).json({ error: 'Informe seu nome (mínimo 2 caracteres).' });
+    if (!photoCheck.ok) {
+      res.status(400).json({ error: photoCheck.error });
       return;
     }
-    if (comment.length < 10) {
-      res.status(400).json({
-        error: 'Conte um pouco mais sobre sua experiência (mínimo 10 caracteres).',
-      });
+
+    // 3. Silent spam link / flooding filter
+    const hasSpamLink = /(https?:\/\/|www\.|\b[a-z0-9-]+\.(ru|xyz|top|tk|ml|ga|cf|zip|click)\b)/i.test(comment);
+    const hasCharFlood = /(.)\1{14,}/.test(comment);
+    if (hasSpamLink || hasCharFlood) {
+      silentOk();
+      return;
+    }
+
+    // 4. Deduplicate identical submissions from the same IP within 30 minutes
+    const now = Date.now();
+    for (const [k, ts] of recentReviewDigests.entries()) {
+      if (now - ts > REVIEW_DEDUP_WINDOW_MS) {
+        recentReviewDigests.delete(k);
+      }
+    }
+    const clientIp = getClientIp(req);
+    const digest = sha256Hex(
+      `${clientIp}|${productId}|${rating}|${comment.toLowerCase().trim()}`
+    );
+    if (recentReviewDigests.has(digest)) {
+      silentOk();
       return;
     }
 
     try {
-      const order = await db.findOrderByCode(orderCode);
-      if (!order) {
-        res.status(404).json({ error: 'Pedido não encontrado para esta avaliação.' });
-        return;
-      }
-      if (order.deliveryStatus !== 'received') {
-        res.status(403).json({
-          error: 'Confirme o recebimento da encomenda antes de avaliar o produto.',
-        });
-        return;
-      }
-      const boughtProduct = order.items.some((it) => it.productId === productId);
-      if (!boughtProduct) {
-        res.status(403).json({
-          error: 'Este modelo não consta no pedido informado.',
-        });
-        return;
-      }
-      const existingReviewed = await db.listReviewsByOrderCode(orderCode);
-      if (existingReviewed.includes(productId)) {
-        res.status(409).json({
-          error: 'Você já avaliou este produto neste pedido.',
+      const existing = await loadModeratedReviews();
+      const pendingCount = existing.filter((r) => r && r.status === 'pending').length;
+      if (pendingCount >= MAX_PENDING_REVIEWS) {
+        res.status(429).json({
+          error: 'Muitas avaliações recebidas agora. Tente novamente mais tarde.',
         });
         return;
       }
 
-      const review = await db.createReview({
-        id: `rev_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
-        orderCode,
+      // Optional: attach customer identity if already signed in, never required
+      let customerId = null;
+      let customerEmail = '';
+      let authorName = 'Cliente';
+      let verified = false;
+      const session = await resolveSession(req);
+      if (session && session.role === 'customer' && session.userId) {
+        const customer = await db.findCustomerById(session.userId);
+        const rawName = customer?.fullName || session.email || 'Cliente';
+        customerId = session.userId;
+        customerEmail = session.email || '';
+        authorName = sanitizeText(rawName.split(/\s+/)[0] || 'Cliente', 40);
+        verified = true;
+      }
+
+      const newReview = {
+        id: `rev_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`,
         productId,
         productName: PRODUCT_NAMES[productId],
         rating,
+        customerId,
+        customerEmail,
         authorName,
-        city,
         comment,
+        photoUrl: photoCheck.value,
+        status: 'pending',
         createdAt: new Date().toISOString(),
-      });
+        reviewedAt: null,
+        verified,
+      };
 
-      const { all } = await db.listReviews('');
-      res.status(201).json({
-        review: toPublicReview(review),
-        order: await buildOrderSummaryAsync(order),
-        stats: computeReviewStats(all),
+      existing.unshift(newReview);
+      await saveModeratedReviews(existing);
+      recentReviewDigests.set(digest, now);
+
+      silentOk();
+    } catch (err) {
+      console.error('Failed to persist review:', err?.message || err);
+      res.status(500).json({ error: 'Não foi possível enviar sua avaliação agora.' });
+    }
+  });
+
+  // Admin review moderation routes
+  app.get('/api/admin/reviews', requireAdmin, async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const statusFilter = String(req.query?.status ?? '').trim();
+    try {
+      const list = await loadModeratedReviews();
+      const sorted = list.slice().sort((a, b) => {
+        const rank = (s) => (s === 'pending' ? 0 : s === 'approved' ? 1 : 2);
+        const diff = rank(a.status) - rank(b.status);
+        if (diff !== 0) return diff;
+        return String(b.createdAt).localeCompare(String(a.createdAt));
+      });
+      const filtered = VALID_REVIEW_STATUSES.has(statusFilter)
+        ? sorted.filter((r) => r.status === statusFilter)
+        : sorted;
+      res.json({
+        reviews: filtered.map((r) => ({
+          id: r.id,
+          productId: r.productId,
+          productName: PRODUCT_NAMES[r.productId] || r.productName,
+          rating: Number(r.rating),
+          authorName: r.authorName,
+          customerEmail: r.customerEmail || '',
+          comment: r.comment || '',
+          ...(r.photoUrl ? { photoUrl: r.photoUrl } : {}),
+          status: r.status || 'pending',
+          createdAt: r.createdAt,
+          reviewedAt: r.reviewedAt || null,
+        })),
+        counts: summarizeModerationCounts(list),
       });
     } catch (err) {
-      if (err?.code === 'ER_DUP_ENTRY') {
-        res.status(409).json({
-          error: 'Você já avaliou este produto neste pedido.',
-        });
+      console.error('Admin list reviews error:', err?.message || err);
+      res.status(500).json({ error: 'Não foi possível carregar as avaliações.' });
+    }
+  });
+
+  app.post('/api/admin/reviews/:id/status', requireAdmin, writeRateLimiter, async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const id = String(req.params.id || '').trim();
+    const nextStatus = String(req.body?.status ?? '').trim();
+    if (!id || !VALID_REVIEW_STATUSES.has(nextStatus)) {
+      res.status(400).json({ error: 'Status de avaliação inválido.' });
+      return;
+    }
+    try {
+      const list = await loadModeratedReviews();
+      const idx = list.findIndex((r) => r && r.id === id);
+      if (idx < 0) {
+        res.status(404).json({ error: 'Avaliação não encontrada.' });
         return;
       }
-      console.error('Failed to persist review:', err?.message || err);
-      res.status(500).json({ error: 'Não foi possível publicar sua avaliação agora.' });
+      list[idx] = {
+        ...list[idx],
+        status: nextStatus,
+        reviewedAt: new Date().toISOString(),
+      };
+      await saveModeratedReviews(list);
+      res.json({
+        ok: true,
+        review: list[idx],
+        counts: summarizeModerationCounts(list),
+      });
+    } catch (err) {
+      console.error('Admin moderate review error:', err?.message || err);
+      res.status(500).json({ error: 'Não foi possível atualizar a avaliação.' });
+    }
+  });
+
+  app.delete('/api/admin/reviews/:id', requireAdmin, writeRateLimiter, async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const id = String(req.params.id || '').trim();
+    if (!id) {
+      res.status(400).json({ error: 'ID inválido.' });
+      return;
+    }
+    try {
+      const list = await loadModeratedReviews();
+      const next = list.filter((r) => r && r.id !== id);
+      if (next.length === list.length) {
+        res.status(404).json({ error: 'Avaliação não encontrada.' });
+        return;
+      }
+      await saveModeratedReviews(next);
+      res.json({
+        ok: true,
+        counts: summarizeModerationCounts(next),
+      });
+    } catch (err) {
+      console.error('Admin delete review error:', err?.message || err);
+      res.status(500).json({ error: 'Não foi possível excluir a avaliação.' });
     }
   });
 
@@ -2583,6 +2948,140 @@ async function startServer() {
       console.error('Admin Melhor Envio status error:', err?.message || err);
       res.status(500).json({ error: 'Não foi possível carregar o status do Melhor Envio.' });
     }
+  });
+
+  // Admin-only safe OAuth2 diagnostics: never exposes secrets, client ID value, tokens, or codes
+  app.get('/api/admin/melhorenvio/diagnose', requireAdmin, async (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const creds = getMelhorEnvioCredentials();
+    const sandbox = isMelhorEnvioSandbox();
+    const baseUrl = getMelhorEnvioBaseUrl();
+    const redirectInfo = getMelhorEnvioRedirectUriInfo();
+    const userAgent = getMelhorEnvioUserAgent();
+
+    let probe = {
+      tested: false,
+      clientAuthStatus: 'missing_credentials',
+      httpStatus: null,
+      oauthError: null,
+      basicAuthFallbackError: null,
+      recommendation:
+        'Configure MELHOR_ENVIO_CLIENT_ID e MELHOR_ENVIO_CLIENT_SECRET do aplicativo Sandbox nas variáveis secretas do servidor.',
+    };
+
+    if (creds.clientIdPresent && creds.clientSecretPresent) {
+      try {
+        const probeBody = new URLSearchParams({
+          grant_type: 'authorization_code',
+          client_id: creds.clientId,
+          client_secret: creds.clientSecret,
+          redirect_uri: redirectInfo.uri,
+          code: 'diagnostic_probe_not_real_code',
+        }).toString();
+
+        const formResp = await fetch(`${baseUrl}/oauth/token`, {
+          method: 'POST',
+          headers: {
+            Accept: 'application/json',
+            'Content-Type': 'application/x-www-form-urlencoded',
+            'User-Agent': userAgent,
+          },
+          body: probeBody,
+          signal: AbortSignal.timeout(10_000),
+        });
+        const formData = await formResp.json().catch(() => ({}));
+        const formErr =
+          typeof formData?.error === 'string' && KNOWN_OAUTH_ERRORS.has(formData.error)
+            ? formData.error
+            : 'unknown';
+
+        if (formErr === 'invalid_client' || formResp.status === 401) {
+          // Cross-check HTTP Basic Auth to distinguish format vs invalid credentials
+          const basicHeader = Buffer.from(
+            `${creds.clientId}:${creds.clientSecret}`,
+            'utf8'
+          ).toString('base64');
+          const basicResp = await fetch(`${baseUrl}/oauth/token`, {
+            method: 'POST',
+            headers: {
+              Accept: 'application/json',
+              'Content-Type': 'application/x-www-form-urlencoded',
+              Authorization: `Basic ${basicHeader}`,
+              'User-Agent': userAgent,
+            },
+            body: new URLSearchParams({
+              grant_type: 'authorization_code',
+              redirect_uri: redirectInfo.uri,
+              code: 'diagnostic_probe_not_real_code',
+            }).toString(),
+            signal: AbortSignal.timeout(10_000),
+          });
+          const basicData = await basicResp.json().catch(() => ({}));
+          const basicErr =
+            typeof basicData?.error === 'string' && KNOWN_OAUTH_ERRORS.has(basicData.error)
+              ? basicData.error
+              : 'unknown';
+
+          const basicPassedClientAuth =
+            basicResp.status !== 401 && basicErr !== 'invalid_client';
+
+          probe = {
+            tested: true,
+            clientAuthStatus: basicPassedClientAuth
+              ? 'basic_auth_required'
+              : 'invalid_client',
+            httpStatus: formResp.status,
+            oauthError: formErr,
+            basicAuthFallbackError: basicErr,
+            recommendation: basicPassedClientAuth
+              ? 'O servidor aceitou autenticação Basic Auth, mas recusou credenciais no corpo.'
+              : sandbox
+              ? 'O Sandbox do Melhor Envio recusou MELHOR_ENVIO_CLIENT_ID / MELHOR_ENVIO_CLIENT_SECRET (invalid_client). Confirme se ambos pertencem ao mesmo aplicativo criado em sandbox.melhorenvio.com.br (Área Dev.), se não são credenciais de Produção (melhorenvio.com.br) e se o Secret atual não foi regenerado.'
+              : 'O ambiente de Produção do Melhor Envio recusou MELHOR_ENVIO_CLIENT_ID / MELHOR_ENVIO_CLIENT_SECRET (invalid_client). Confirme se não são credenciais do Sandbox.',
+          };
+        } else {
+          // Passed client authentication (expected invalid_grant/invalid_request for dummy code)
+          probe = {
+            tested: true,
+            clientAuthStatus: 'valid',
+            httpStatus: formResp.status,
+            oauthError: formErr,
+            basicAuthFallbackError: null,
+            recommendation:
+              'Credenciais aceitas pelo Melhor Envio! Se ainda houver erro ao conectar, verifique se a URL de callback cadastrada no app é exatamente igual à exibida abaixo.',
+          };
+        }
+      } catch (err) {
+        console.error('Melhor Envio diagnostic probe error:', err?.message || 'failed');
+        probe = {
+          tested: true,
+          clientAuthStatus: 'network_error',
+          httpStatus: null,
+          oauthError: null,
+          basicAuthFallbackError: null,
+          recommendation:
+            'Falha de rede ao consultar o endpoint /oauth/token do Melhor Envio.',
+        };
+      }
+    }
+
+    res.json({
+      sandbox,
+      baseUrl,
+      redirectUri: redirectInfo.uri,
+      redirectUriSource: redirectInfo.source,
+      userAgent,
+      credentials: {
+        clientIdPresent: creds.clientIdPresent,
+        clientIdLength: creds.clientIdLength,
+        clientIdIsNumeric: creds.clientIdIsNumeric,
+        clientIdHadWhitespaceOrQuotes: creds.clientIdHadWhitespaceOrQuotes,
+        clientSecretPresent: creds.clientSecretPresent,
+        clientSecretLength: creds.clientSecretLength,
+        clientSecretHadWhitespaceOrQuotes: creds.clientSecretHadWhitespaceOrQuotes,
+      },
+      probe,
+    });
   });
 
   app.get('/api/admin/melhorenvio/sender', requireAdmin, async (_req, res) => {
@@ -2692,7 +3191,7 @@ async function startServer() {
 
   app.get('/api/melhorenvio/auth-url', requireAdmin, (_req, res) => {
     res.setHeader('Cache-Control', 'no-store');
-    const clientId = String(process.env.MELHOR_ENVIO_CLIENT_ID ?? '').trim();
+    const { clientId } = getMelhorEnvioCredentials();
     if (!clientId) {
       res.status(400).json({
         error:
@@ -2732,7 +3231,7 @@ async function startServer() {
       return;
     }
 
-    const clientId = String(process.env.MELHOR_ENVIO_CLIENT_ID ?? '').trim();
+    const { clientId } = getMelhorEnvioCredentials();
     if (!clientId) {
       res
         .status(500)
@@ -2754,7 +3253,7 @@ async function startServer() {
     });
 
     const scope =
-      String(process.env.MELHOR_ENVIO_SCOPES ?? '').trim() ||
+      cleanEnvValue(process.env.MELHOR_ENVIO_SCOPES).value ||
       MELHOR_ENVIO_DEFAULT_SCOPES;
 
     const params = new URLSearchParams({
@@ -2835,10 +3334,8 @@ async function startServer() {
         return;
       }
 
-      const clientId = String(process.env.MELHOR_ENVIO_CLIENT_ID ?? '').trim();
-      const clientSecret = String(
-        process.env.MELHOR_ENVIO_CLIENT_SECRET ?? ''
-      ).trim();
+      const { clientId, clientSecret } = getMelhorEnvioCredentials();
+      const redirectUri = getMelhorEnvioRedirectUri();
 
       if (!clientId || !clientSecret) {
         res
@@ -2855,20 +3352,22 @@ async function startServer() {
       }
 
       try {
+        const tokenForm = new URLSearchParams({
+          grant_type: 'authorization_code',
+          client_id: clientId,
+          client_secret: clientSecret,
+          redirect_uri: redirectUri,
+          code,
+        }).toString();
+
         const tokenResp = await fetch(`${getMelhorEnvioBaseUrl()}/oauth/token`, {
           method: 'POST',
           headers: {
             Accept: 'application/json',
-            'Content-Type': 'application/json',
+            'Content-Type': 'application/x-www-form-urlencoded',
             'User-Agent': getMelhorEnvioUserAgent(),
           },
-          body: JSON.stringify({
-            grant_type: 'authorization_code',
-            client_id: clientId,
-            client_secret: clientSecret,
-            redirect_uri: getMelhorEnvioRedirectUri(),
-            code,
-          }),
+          body: tokenForm,
           signal: AbortSignal.timeout(12_000),
         });
 
@@ -2878,9 +3377,12 @@ async function startServer() {
           typeof tokenData?.access_token !== 'string' ||
           !tokenData.access_token
         ) {
+          const safeOAuthErr =
+            typeof tokenData?.error === 'string' && KNOWN_OAUTH_ERRORS.has(tokenData.error)
+              ? tokenData.error
+              : 'unknown';
           console.error(
-            'Melhor Envio token exchange failed with HTTP',
-            tokenResp.status
+            `Melhor Envio token exchange failed: HTTP ${tokenResp.status} sandbox=${isMelhorEnvioSandbox()} error=${safeOAuthErr}`
           );
           res
             .status(500)
@@ -2888,7 +3390,7 @@ async function startServer() {
             .send(
               renderMelhorEnvioCallbackHtml(
                 false,
-                'Não foi possível validar o código com o Melhor Envio. Confira as credenciais e a URL de callback cadastrada.',
+                mapMelhorEnvioOAuthError(safeOAuthErr, redirectUri),
                 scriptNonce
               )
             );

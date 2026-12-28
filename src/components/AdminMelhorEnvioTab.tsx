@@ -96,6 +96,29 @@ export default function AdminMelhorEnvioTab({
   const [manualAuthUrl, setManualAuthUrl] = useState('');
   const [preparedAuthUrl, setPreparedAuthUrl] = useState('');
   const [preparingAuth, setPreparingAuth] = useState(false);
+  const [diagnosing, setDiagnosing] = useState(false);
+  const [diagResult, setDiagResult] = useState<{
+    sandbox: boolean;
+    baseUrl: string;
+    redirectUri: string;
+    redirectUriSource: string;
+    credentials: {
+      clientIdPresent: boolean;
+      clientIdLength: number;
+      clientIdIsNumeric: boolean;
+      clientIdHadWhitespaceOrQuotes: boolean;
+      clientSecretPresent: boolean;
+      clientSecretLength: number;
+      clientSecretHadWhitespaceOrQuotes: boolean;
+    };
+    probe: {
+      tested: boolean;
+      clientAuthStatus: string;
+      httpStatus: number | null;
+      oauthError: string | null;
+      recommendation: string;
+    };
+  } | null>(null);
 
   const popupRef = useRef<Window | null>(null);
   const pollTimerRef = useRef<number | null>(null);
@@ -749,6 +772,27 @@ export default function AdminMelhorEnvioTab({
     }
   };
 
+  const handleDiagnose = async () => {
+    setDiagnosing(true);
+    setErrorMsg('');
+    try {
+      const res = await fetch('/api/admin/melhorenvio/diagnose', {
+        credentials: 'include',
+        headers: authHeaders(),
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data) {
+        setErrorMsg(data?.error || 'Não foi possível executar o diagnóstico OAuth2.');
+        return;
+      }
+      setDiagResult(data);
+    } catch {
+      setErrorMsg('Erro de conexão ao diagnosticar OAuth2.');
+    } finally {
+      setDiagnosing(false);
+    }
+  };
+
   const callbackUri =
     status?.redirectUri ||
     (typeof window !== 'undefined'
@@ -877,6 +921,56 @@ export default function AdminMelhorEnvioTab({
               )}
           </div>
         )}
+
+        <div className="me-callback-box">
+          <div className="admin-detail-head">
+            <span className="me-helper">
+              Diagnóstico seguro da autenticação OAuth2 (não exibe segredos)
+            </span>
+            <button
+              type="button"
+              className="link-btn"
+              disabled={diagnosing}
+              onClick={() => void handleDiagnose()}
+            >
+              {diagnosing ? 'Verificando…' : 'Diagnosticar OAuth2'}
+            </button>
+          </div>
+          {diagResult && (
+            <div className="me-helper">
+              <p>
+                Ambiente: <strong>{diagResult.sandbox ? 'Sandbox' : 'Produção'}</strong> ({diagResult.baseUrl})
+                {' · '}Origem do callback: <code>{diagResult.redirectUriSource}</code>
+              </p>
+              <p>
+                Client ID:{' '}
+                {diagResult.credentials.clientIdPresent
+                  ? `presente (${diagResult.credentials.clientIdLength} caracteres, ${diagResult.credentials.clientIdIsNumeric ? 'numérico' : 'não numérico'}${diagResult.credentials.clientIdHadWhitespaceOrQuotes ? ', tinha espaços/aspas — corrigido' : ''})`
+                  : 'ausente'}
+                {' · '}Client Secret:{' '}
+                {diagResult.credentials.clientSecretPresent
+                  ? `presente (${diagResult.credentials.clientSecretLength} caracteres${diagResult.credentials.clientSecretHadWhitespaceOrQuotes ? ', tinha espaços/aspas — corrigido' : ''})`
+                  : 'ausente'}
+              </p>
+              <p>
+                Teste de autenticação:{' '}
+                <strong>
+                  {diagResult.probe.clientAuthStatus === 'valid'
+                    ? 'Credenciais aceitas pelo Melhor Envio'
+                    : diagResult.probe.clientAuthStatus === 'invalid_client'
+                    ? 'Recusadas (invalid_client)'
+                    : diagResult.probe.clientAuthStatus === 'basic_auth_required'
+                    ? 'Requer Basic Auth'
+                    : diagResult.probe.clientAuthStatus === 'missing_credentials'
+                    ? 'Credenciais ausentes'
+                    : 'Erro de rede'}
+                </strong>
+                {diagResult.probe.httpStatus ? ` (HTTP ${diagResult.probe.httpStatus})` : ''}
+              </p>
+              <p>{diagResult.probe.recommendation}</p>
+            </div>
+          )}
+        </div>
       </div>
 
       {status && (!status.configured || !status.connected || !status.originConfigured) && (
