@@ -543,6 +543,44 @@ function extractMelhorEnvioError(payload, fallback) {
   return fallback;
 }
 
+function formatSafeMelhorEnvioLogDetail(data, rawText = '') {
+  let detail = '';
+  if (data && typeof data === 'object') {
+    const parts = [];
+    if (typeof data.error === 'string' && data.error.trim()) {
+      parts.push(`error=${data.error.trim()}`);
+    }
+    if (typeof data.error_description === 'string' && data.error_description.trim()) {
+      parts.push(`description=${data.error_description.trim()}`);
+    }
+    if (typeof data.message === 'string' && data.message.trim()) {
+      parts.push(`message=${data.message.trim()}`);
+    }
+    if (data.errors && typeof data.errors === 'object') {
+      const errJson = JSON.stringify(data.errors);
+      if (errJson && errJson !== '{}') {
+        parts.push(`errors=${errJson}`);
+      }
+    }
+    detail = parts.join(' | ');
+  }
+  if (!detail && rawText) {
+    detail = String(rawText).trim();
+  }
+  if (!detail) {
+    detail = 'sem corpo de erro retornado pela API';
+  }
+  // Redact any accidental token/secret fragments before logging
+  return detail
+    .replace(/Bearer\s+[A-Za-z0-9\-._~+/]+=*/gi, 'Bearer [REDACTED]')
+    .replace(
+      /"(access_token|refresh_token|client_secret|authorization)"\s*:\s*"[^"]*"/gi,
+      '"$1":"[REDACTED]"'
+    )
+    .replace(/\s+/g, ' ')
+    .slice(0, 500);
+}
+
 const MELHOR_ENVIO_TOKEN_KEY = 'melhorenvio_oauth_token_enc';
 
 function getMelhorEnvioEncryptionKey() {
@@ -554,9 +592,15 @@ function getMelhorEnvioEncryptionKey() {
 function encryptMeTokenPayload(payload) {
   const key = getMelhorEnvioEncryptionKey();
   if (!key) return null;
+  const cleanAccessToken =
+    typeof payload?.accessToken === 'string' ? payload.accessToken.trim() : '';
+  if (!cleanAccessToken) return null;
   const iv = crypto.randomBytes(12);
   const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
-  const plaintext = Buffer.from(JSON.stringify(payload), 'utf8');
+  const plaintext = Buffer.from(
+    JSON.stringify({ ...payload, accessToken: cleanAccessToken }),
+    'utf8'
+  );
   const encrypted = Buffer.concat([cipher.update(plaintext), cipher.final()]);
   const tag = cipher.getAuthTag();
   return {
@@ -584,45 +628,89 @@ function decryptMeTokenPayload(blob) {
       decipher.final(),
     ]);
     const parsed = JSON.parse(decrypted.toString('utf8'));
-    if (!parsed || typeof parsed.accessToken !== 'string' || !parsed.accessToken) {
+    if (
+      !parsed ||
+      typeof parsed.accessToken !== 'string' ||
+      !parsed.accessToken.trim()
+    ) {
       return null;
     }
-    return parsed;
+    return {
+      ...parsed,
+      accessToken: parsed.accessToken.trim(),
+      refreshToken:
+        typeof parsed.refreshToken === 'string' && parsed.refreshToken.trim()
+          ? parsed.refreshToken.trim()
+          : null,
+    };
   } catch {
     return null;
   }
 }
 
 async function persistActiveMelhorEnvioSession(entry) {
+  const cleanAccessToken =
+    typeof entry?.accessToken === 'string' ? entry.accessToken.trim() : '';
+  if (!cleanAccessToken) {
+    console.error(
+      '[MELHOR_ENVIO_SESSION] Recusado persistir sessão com access_token vazio (token anterior preservado).'
+    );
+    return false;
+  }
   try {
     const enc = encryptMeTokenPayload({
-      accessToken: entry.accessToken,
-      refreshToken: entry.refreshToken || null,
+      accessToken: cleanAccessToken,
+      refreshToken:
+        typeof entry.refreshToken === 'string' && entry.refreshToken.trim()
+          ? entry.refreshToken.trim()
+          : null,
       tokenType: entry.tokenType || 'Bearer',
       expiresAt: entry.expiresAt,
       sandbox: Boolean(entry.sandbox),
     });
-    if (enc) {
-      await db.setStoreSetting(MELHOR_ENVIO_TOKEN_KEY, enc);
+    if (!enc) {
+      console.error(
+        '[MELHOR_ENVIO_SESSION] Falha ao criptografar sessão (verifique MELHOR_ENVIO_CLIENT_SECRET).'
+      );
+      return false;
     }
+    await db.setStoreSetting(MELHOR_ENVIO_TOKEN_KEY, enc);
+    return true;
   } catch (err) {
     console.error('Failed to persist encrypted Melhor Envio session:', err?.message || err);
+    return false;
   }
 }
 
 async function refreshMelhorEnvioSession(session) {
   const { clientId, clientSecret } = getMelhorEnvioCredentials();
-  if (!clientId || !clientSecret || !session?.refreshToken) return null;
+  const sandbox = isMelhorEnvioSandbox();
+  if (!clientId || !clientSecret) {
+    console.error(
+      '[MELHOR_ENVIO_REFRESH] Credenciais MELHOR_ENVIO_CLIENT_ID / MELHOR_ENVIO_CLIENT_SECRET ausentes.'
+    );
+    return null;
+  }
+  if (!session?.refreshToken || !String(session.refreshToken).trim()) {
+    console.error(
+      '[MELHOR_ENVIO_REFRESH] Sessão expirada sem refresh_token disponível — reconecte a conta no Painel Admin.'
+    );
+    return null;
+  }
+  if (Boolean(session.sandbox) !== sandbox) {
+    console.error(
+      `[MELHOR_ENVIO_REFRESH] Token pertence a outro ambiente (tokenSandbox=${Boolean(session.sandbox)}, envSandbox=${sandbox}) — reconecte a conta no Painel Admin.`
+    );
+    return null;
+  }
 
-  const baseUrl = session.sandbox
-    ? 'https://sandbox.melhorenvio.com.br'
-    : 'https://www.melhorenvio.com.br';
+  const baseUrl = getMelhorEnvioBaseUrl();
   try {
     const formBody = new URLSearchParams({
       grant_type: 'refresh_token',
       client_id: clientId,
       client_secret: clientSecret,
-      refresh_token: session.refreshToken,
+      refresh_token: String(session.refreshToken).trim(),
     }).toString();
     const resp = await fetch(`${baseUrl}/oauth/token`, {
       method: 'POST',
@@ -634,13 +722,23 @@ async function refreshMelhorEnvioSession(session) {
       body: formBody,
       signal: AbortSignal.timeout(12_000),
     });
-    const tokenData = await resp.json().catch(() => null);
-    if (!resp.ok || typeof tokenData?.access_token !== 'string' || !tokenData.access_token) {
-      const safeErr =
-        typeof tokenData?.error === 'string' && KNOWN_OAUTH_ERRORS.has(tokenData.error)
-          ? tokenData.error
-          : 'unknown';
-      console.error(`Melhor Envio token refresh failed: HTTP ${resp.status} error=${safeErr}`);
+    const rawText = await resp.text().catch(() => '');
+    let tokenData = null;
+    if (rawText) {
+      try {
+        tokenData = JSON.parse(rawText);
+      } catch {
+        tokenData = null;
+      }
+    }
+    const nextAccessToken =
+      typeof tokenData?.access_token === 'string'
+        ? tokenData.access_token.trim()
+        : '';
+    if (!resp.ok || !nextAccessToken) {
+      console.error(
+        `[MELHOR_ENVIO_REFRESH_ERROR] POST ${baseUrl}/oauth/token -> HTTP ${resp.status} | sandbox=${sandbox} | ${formatSafeMelhorEnvioLogDetail(tokenData, rawText)}`
+      );
       return null;
     }
     const expiresInSec = Number(tokenData.expires_in);
@@ -649,48 +747,88 @@ async function refreshMelhorEnvioSession(session) {
         ? Math.min(expiresInSec, 365 * 24 * 60 * 60) * 1000
         : 30 * 24 * 60 * 60 * 1000;
     const updated = {
-      accessToken: tokenData.access_token,
+      accessToken: nextAccessToken,
       refreshToken:
-        typeof tokenData.refresh_token === 'string'
-          ? tokenData.refresh_token
-          : session.refreshToken,
+        typeof tokenData.refresh_token === 'string' && tokenData.refresh_token.trim()
+          ? tokenData.refresh_token.trim()
+          : String(session.refreshToken).trim(),
       tokenType:
         typeof tokenData.token_type === 'string' ? tokenData.token_type : 'Bearer',
       expiresAt: Date.now() + ttlMs,
-      sandbox: Boolean(session.sandbox),
+      sandbox,
     };
     const sid = globalOAuthStore.__melhorEnvioActiveSessionId || crypto.randomBytes(32).toString('hex');
     meSessions.set(sid, updated);
     globalOAuthStore.__melhorEnvioActiveSessionId = sid;
     await persistActiveMelhorEnvioSession(updated);
     return updated;
-  } catch {
+  } catch (err) {
+    console.error(
+      `[MELHOR_ENVIO_REFRESH_ERROR] Falha de rede em ${baseUrl}/oauth/token:`,
+      err?.message || 'failed'
+    );
     return null;
   }
 }
 
 async function callMelhorEnvioApi(session, apiPath, method = 'POST', body, _retried = false) {
-  const baseUrl = session.sandbox
-    ? 'https://sandbox.melhorenvio.com.br'
-    : 'https://www.melhorenvio.com.br';
+  const sandbox = isMelhorEnvioSandbox();
+  const baseUrl = getMelhorEnvioBaseUrl();
+  if (!session?.accessToken || !String(session.accessToken).trim()) {
+    console.error(
+      `[MELHOR_ENVIO_API_ERROR] ${method} ${baseUrl}${apiPath} abortado: access_token vazio.`
+    );
+    return {
+      ok: false,
+      status: 401,
+      data: { message: 'Token de acesso do Melhor Envio ausente. Reconecte a conta no Painel Admin.' },
+    };
+  }
+  if (Boolean(session.sandbox) !== sandbox) {
+    console.error(
+      `[MELHOR_ENVIO_API_ERROR] ${method} ${baseUrl}${apiPath} abortado: token do ambiente errado (tokenSandbox=${Boolean(session.sandbox)}, envSandbox=${sandbox}).`
+    );
+    return {
+      ok: false,
+      status: 401,
+      data: { message: 'A conexão salva pertence a outro ambiente (Sandbox vs Produção). Reconecte a conta no Painel Admin.' },
+    };
+  }
+
   const resp = await fetch(`${baseUrl}${apiPath}`, {
     method,
     headers: {
       Accept: 'application/json',
       'Content-Type': 'application/json',
-      Authorization: `Bearer ${session.accessToken}`,
+      Authorization: `Bearer ${String(session.accessToken).trim()}`,
       'User-Agent': getMelhorEnvioUserAgent(),
     },
     body: body !== undefined ? JSON.stringify(body) : undefined,
     signal: AbortSignal.timeout(15_000),
   });
   if (resp.status === 401 && !_retried && session.refreshToken) {
+    console.error(
+      `[MELHOR_ENVIO_API_401] ${method} ${baseUrl}${apiPath} retornou HTTP 401 — tentando renovar token via refresh_token.`
+    );
     const refreshed = await refreshMelhorEnvioSession(session);
     if (refreshed) {
       return callMelhorEnvioApi(refreshed, apiPath, method, body, true);
     }
   }
-  const data = await resp.json().catch(() => null);
+  const rawText = await resp.text().catch(() => '');
+  let data = null;
+  if (rawText) {
+    try {
+      data = JSON.parse(rawText);
+    } catch {
+      data = null;
+    }
+  }
+  if (!resp.ok) {
+    console.error(
+      `[MELHOR_ENVIO_API_ERROR] ${method} ${baseUrl}${apiPath} -> HTTP ${resp.status} | sandbox=${sandbox} | ${formatSafeMelhorEnvioLogDetail(data, rawText)}`
+    );
+  }
   return { ok: resp.ok, status: resp.status, data };
 }
 
@@ -779,9 +917,19 @@ function consumeMelhorEnvioStartTicket(ticket) {
 }
 
 function saveMelhorEnvioSession(sessionId, tokenPayload) {
+  const cleanAccessToken =
+    typeof tokenPayload?.access_token === 'string'
+      ? tokenPayload.access_token.trim()
+      : '';
+  if (!cleanAccessToken) {
+    console.error(
+      '[MELHOR_ENVIO_SESSION] Recusado salvar sessão em memória com access_token vazio.'
+    );
+    return false;
+  }
   const now = Date.now();
   for (const [key, entry] of meSessions.entries()) {
-    if (entry.expiresAt <= now) meSessions.delete(key);
+    if (entry.expiresAt <= now && !entry.refreshToken) meSessions.delete(key);
   }
   while (meSessions.size >= MELHOR_ENVIO_MAX_SESSIONS) {
     const oldestKey = meSessions.keys().next().value;
@@ -795,10 +943,10 @@ function saveMelhorEnvioSession(sessionId, tokenPayload) {
       : 30 * 24 * 60 * 60 * 1000;
 
   meSessions.set(sessionId, {
-    accessToken: tokenPayload.access_token,
+    accessToken: cleanAccessToken,
     refreshToken:
-      typeof tokenPayload.refresh_token === 'string'
-        ? tokenPayload.refresh_token
+      typeof tokenPayload.refresh_token === 'string' && tokenPayload.refresh_token.trim()
+        ? tokenPayload.refresh_token.trim()
         : null,
     tokenType:
       typeof tokenPayload.token_type === 'string'
@@ -808,12 +956,21 @@ function saveMelhorEnvioSession(sessionId, tokenPayload) {
     sandbox: isMelhorEnvioSandbox(),
   });
   globalOAuthStore.__melhorEnvioActiveSessionId = sessionId;
+  return true;
+}
+
+function getMelhorEnvioSessionRaw(sessionId) {
+  if (typeof sessionId !== 'string' || !sessionId) return null;
+  return meSessions.get(sessionId) || null;
 }
 
 function getMelhorEnvioSession(sessionId) {
-  if (typeof sessionId !== 'string' || !sessionId) return null;
-  const entry = meSessions.get(sessionId);
+  const entry = getMelhorEnvioSessionRaw(sessionId);
   if (!entry) return null;
+  if (!entry.accessToken || !String(entry.accessToken).trim()) {
+    meSessions.delete(sessionId);
+    return null;
+  }
   if (entry.expiresAt <= Date.now()) {
     meSessions.delete(sessionId);
     if (globalOAuthStore.__melhorEnvioActiveSessionId === sessionId) {
@@ -824,35 +981,74 @@ function getMelhorEnvioSession(sessionId) {
   return entry;
 }
 
-function getActiveMelhorEnvioSession(req) {
+function getActiveMelhorEnvioSessionRaw(req) {
   const cookies = parseCookies(req?.headers?.cookie);
-  const cookieSession = getMelhorEnvioSession(cookies[MELHOR_ENVIO_SESSION_COOKIE]);
-  if (cookieSession) return cookieSession;
+  const cookieEntry = getMelhorEnvioSessionRaw(cookies[MELHOR_ENVIO_SESSION_COOKIE]);
+  if (cookieEntry) return cookieEntry;
   const activeId = globalOAuthStore.__melhorEnvioActiveSessionId;
-  return activeId ? getMelhorEnvioSession(activeId) : null;
+  return activeId ? getMelhorEnvioSessionRaw(activeId) : null;
 }
 
-async function resolveActiveMelhorEnvioSession(req) {
-  const inMemory = getActiveMelhorEnvioSession(req);
-  if (inMemory) {
-    if (inMemory.sandbox === isMelhorEnvioSandbox()) return inMemory;
+async function resolveActiveMelhorEnvioSessionWithReason(req) {
+  const sandbox = isMelhorEnvioSandbox();
+  const inMemory = getActiveMelhorEnvioSessionRaw(req);
+  if (inMemory && Boolean(inMemory.sandbox) === sandbox) {
+    if (inMemory.expiresAt > Date.now() && inMemory.accessToken) {
+      return { session: inMemory, reason: null };
+    }
+    if (inMemory.refreshToken) {
+      const refreshed = await refreshMelhorEnvioSession(inMemory);
+      if (refreshed) return { session: refreshed, reason: null };
+      return { session: null, reason: 'refresh_failed' };
+    }
+  } else if (inMemory && Boolean(inMemory.sandbox) !== sandbox) {
+    console.error(
+      `[MELHOR_ENVIO_SESSION] Sessão em memória é de outro ambiente (tokenSandbox=${Boolean(inMemory.sandbox)}, envSandbox=${sandbox}). Verificando banco.`
+    );
   }
+
   try {
     const blob = await db.getStoreSetting(MELHOR_ENVIO_TOKEN_KEY);
+    if (!blob) {
+      return { session: null, reason: 'not_connected' };
+    }
     const restored = decryptMeTokenPayload(blob);
-    if (!restored) return null;
-    if (Boolean(restored.sandbox) !== isMelhorEnvioSandbox()) return null;
+    if (!restored) {
+      console.error(
+        '[MELHOR_ENVIO_SESSION] Token salvo no banco não pôde ser descriptografado (verifique se MELHOR_ENVIO_CLIENT_SECRET mudou ou reconecte a conta no Painel Admin).'
+      );
+      return { session: null, reason: 'decrypt_failed' };
+    }
+    if (Boolean(restored.sandbox) !== sandbox) {
+      console.error(
+        `[MELHOR_ENVIO_SESSION] Token salvo no banco pertence ao ambiente ${restored.sandbox ? 'SANDBOX' : 'PRODUÇÃO'}, mas MELHOR_ENVIO_SANDBOX está como ${sandbox}. Reconecte a conta no Painel Admin.`
+      );
+      return { session: null, reason: 'sandbox_mismatch' };
+    }
     if (restored.expiresAt <= Date.now()) {
+      console.error(
+        '[MELHOR_ENVIO_SESSION] Token salvo no banco está expirado — tentando renovar via refresh_token.'
+      );
       const refreshed = await refreshMelhorEnvioSession(restored);
-      return refreshed;
+      if (refreshed) return { session: refreshed, reason: null };
+      return { session: null, reason: 'expired' };
     }
     const sid = globalOAuthStore.__melhorEnvioActiveSessionId || crypto.randomBytes(32).toString('hex');
     meSessions.set(sid, restored);
     globalOAuthStore.__melhorEnvioActiveSessionId = sid;
-    return restored;
-  } catch {
-    return null;
+    return { session: restored, reason: null };
+  } catch (err) {
+    console.error(
+      '[MELHOR_ENVIO_SESSION] Erro ao ler token salvo no banco:',
+      err?.message || err
+    );
+    return { session: null, reason: 'db_error' };
   }
+}
+
+async function resolveActiveMelhorEnvioSession(req) {
+  const { session } = await resolveActiveMelhorEnvioSessionWithReason(req);
+  return session;
 }
 
 const MELHOR_ENVIO_SENDER_KEY = 'melhorenvio_sender';
@@ -862,18 +1058,36 @@ const VALID_BR_UFS = new Set([
   'RJ', 'RN', 'RS', 'RO', 'RR', 'SC', 'SP', 'SE', 'TO',
 ]);
 
+function normalizeSenderInputObject(raw) {
+  if (!raw || typeof raw !== 'object') return {};
+  return {
+    name: raw.name ?? raw.company_name ?? '',
+    phone: raw.phone ?? '',
+    email: raw.email ?? '',
+    document: raw.document ?? raw.company_document ?? raw.cpf ?? raw.cnpj ?? '',
+    address: raw.address ?? raw.street ?? '',
+    number: raw.number ?? '',
+    complement: raw.complement ?? '',
+    district: raw.district ?? raw.neighborhood ?? '',
+    city: raw.city ?? '',
+    stateAbbr: raw.stateAbbr ?? raw.state_abbr ?? raw.state ?? '',
+    postalCode: raw.postalCode ?? raw.postal_code ?? raw.cep ?? '',
+  };
+}
+
 function validateSenderFields(raw) {
-  const name = sanitizeText(raw?.name, 80);
-  const phone = normalizePhoneDigits(raw?.phone);
-  const email = normalizeEmail(raw?.email);
-  const doc = normalizeDocumentDigits(raw?.document);
-  const address = sanitizeText(raw?.address, 120);
-  const number = sanitizeText(raw?.number, 20);
-  const complement = sanitizeText(raw?.complement, 60);
-  const district = sanitizeText(raw?.district, 80);
-  const city = sanitizeText(raw?.city, 80);
-  const stateAbbr = sanitizeText(raw?.stateAbbr, 2).toUpperCase();
-  const postalCode = normalizeCep(raw?.postalCode);
+  const src = normalizeSenderInputObject(raw);
+  const name = sanitizeText(src.name, 80);
+  const phone = normalizePhoneDigits(src.phone);
+  const email = normalizeEmail(src.email);
+  const doc = normalizeDocumentDigits(src.document);
+  const address = sanitizeText(src.address, 120);
+  const number = sanitizeText(src.number, 20);
+  const complement = sanitizeText(src.complement, 60);
+  const district = sanitizeText(src.district, 80);
+  const city = sanitizeText(src.city, 80);
+  const stateAbbr = sanitizeText(src.stateAbbr, 2).toUpperCase();
+  const postalCode = normalizeCep(src.postalCode);
 
   const missingFields = [];
   if (!name) missingFields.push('nome/loja');
@@ -2985,6 +3199,9 @@ async function startServer() {
 
       const coraStatus = getCoraPublicStatus();
       if (!coraStatus.configured) {
+        console.error(
+          `[CORA_CONFIG_MISSING] env=${coraStatus.env} | missing=${coraStatus.missing.join(', ')}`
+        );
         res.status(503).json({
           error:
             'O pagamento online (Pix e Boleto via Banco Cora) está temporariamente indisponível porque as credenciais do servidor ainda não estão configuradas. Por favor, tente novamente mais tarde ou finalize pelo WhatsApp.',
@@ -3917,15 +4134,14 @@ async function startServer() {
   // Public status: strictly returns availability boolean (zero internal flags, sender data, origin CEP, or tokens)
   app.get('/api/melhorenvio/status', async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
+    const creds = getMelhorEnvioCredentials();
+    const configured = creds.clientIdPresent && creds.clientSecretPresent;
     const session = await resolveActiveMelhorEnvioSession(req);
-    const configured = Boolean(
-      process.env.MELHOR_ENVIO_CLIENT_ID?.trim() &&
-        process.env.MELHOR_ENVIO_CLIENT_SECRET?.trim()
-    );
     let originConfigured = false;
     try {
       const sender = await db.getStoreSetting(MELHOR_ENVIO_SENDER_KEY);
-      originConfigured = Boolean(normalizeCep(sender?.postalCode));
+      const norm = normalizeSenderInputObject(sender);
+      originConfigured = Boolean(normalizeCep(norm.postalCode));
     } catch {
       originConfigured = false;
     }
@@ -3937,21 +4153,23 @@ async function startServer() {
   // Admin-only Melhor Envio status, sender settings, and real orders for label generation
   app.get('/api/admin/melhorenvio/status', requireAdmin, async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
-    const session = await resolveActiveMelhorEnvioSession(req);
-    const configured = Boolean(
-      process.env.MELHOR_ENVIO_CLIENT_ID?.trim() &&
-        process.env.MELHOR_ENVIO_CLIENT_SECRET?.trim()
-    );
+    const creds = getMelhorEnvioCredentials();
+    const configured = creds.clientIdPresent && creds.clientSecretPresent;
+    const { session, reason } = await resolveActiveMelhorEnvioSessionWithReason(req);
     try {
-      const sender = await db.getStoreSetting(MELHOR_ENVIO_SENDER_KEY);
+      const rawSender = await db.getStoreSetting(MELHOR_ENVIO_SENDER_KEY);
+      const senderNorm = rawSender ? normalizeSenderInputObject(rawSender) : null;
+      const originConfigured = Boolean(senderNorm && normalizeCep(senderNorm.postalCode));
       res.json({
         configured,
         connected: Boolean(session),
+        connectionIssue: session ? null : reason,
         sandbox: isMelhorEnvioSandbox(),
+        baseUrl: getMelhorEnvioBaseUrl(),
         redirectUri: getMelhorEnvioRedirectUri(),
         expiresAt: session ? new Date(session.expiresAt).toISOString() : null,
-        originConfigured: Boolean(normalizeCep(sender?.postalCode)),
-        sender: sender || null,
+        originConfigured,
+        sender: rawSender ? { ...rawSender, ...senderNorm } : null,
       });
     } catch (err) {
       console.error('Admin Melhor Envio status error:', err?.message || err);
@@ -4384,18 +4602,26 @@ async function startServer() {
           signal: AbortSignal.timeout(12_000),
         });
 
-        const tokenData = await tokenResp.json().catch(() => ({}));
-        if (
-          !tokenResp.ok ||
-          typeof tokenData?.access_token !== 'string' ||
-          !tokenData.access_token
-        ) {
+        const tokenRawText = await tokenResp.text().catch(() => '');
+        let tokenData = {};
+        if (tokenRawText) {
+          try {
+            tokenData = JSON.parse(tokenRawText) || {};
+          } catch {
+            tokenData = {};
+          }
+        }
+        const receivedAccessToken =
+          typeof tokenData?.access_token === 'string'
+            ? tokenData.access_token.trim()
+            : '';
+        if (!tokenResp.ok || !receivedAccessToken) {
           const safeOAuthErr =
             typeof tokenData?.error === 'string' && KNOWN_OAUTH_ERRORS.has(tokenData.error)
               ? tokenData.error
               : 'unknown';
           console.error(
-            `Melhor Envio token exchange failed: HTTP ${tokenResp.status} sandbox=${isMelhorEnvioSandbox()} error=${safeOAuthErr}`
+            `[MELHOR_ENVIO_OAUTH_ERROR] POST ${getMelhorEnvioBaseUrl()}/oauth/token -> HTTP ${tokenResp.status} | sandbox=${isMelhorEnvioSandbox()} | ${formatSafeMelhorEnvioLogDetail(tokenData, tokenRawText)}`
           );
           res
             .status(500)
@@ -4459,11 +4685,9 @@ async function startServer() {
       return;
     }
 
-    const configured = Boolean(
-      process.env.MELHOR_ENVIO_CLIENT_ID?.trim() &&
-        process.env.MELHOR_ENVIO_CLIENT_SECRET?.trim()
-    );
-    const session = await resolveActiveMelhorEnvioSession(req);
+    const creds = getMelhorEnvioCredentials();
+    const configured = creds.clientIdPresent && creds.clientSecretPresent;
+    const { session, reason: sessionReason } = await resolveActiveMelhorEnvioSessionWithReason(req);
 
     let sender = null;
     try {
@@ -4471,7 +4695,8 @@ async function startServer() {
     } catch (err) {
       console.error('Failed to read sender origin CEP:', err?.message || err);
     }
-    const fromCep = normalizeCep(sender?.postalCode);
+    const senderNorm = normalizeSenderInputObject(sender);
+    const fromCep = normalizeCep(senderNorm.postalCode);
 
     const callerSession = await resolveSession(req);
     const isAdminCaller = callerSession?.role === 'admin';
@@ -4482,12 +4707,29 @@ async function startServer() {
     if (!fromCep) missing.push('origin');
 
     if (missing.length > 0) {
+      console.error(
+        `[MELHOR_ENVIO_CALCULATE_UNAVAILABLE] sandbox=${isMelhorEnvioSandbox()} | baseUrl=${getMelhorEnvioBaseUrl()} | missing=${missing.join(',')} | sessionReason=${sessionReason || 'none'} | fromCepPresent=${Boolean(fromCep)}`
+      );
       if (isAdminCaller) {
         const reasons = [];
         if (!configured) {
           reasons.push('credenciais do Melhor Envio não configuradas no servidor');
         } else if (!session) {
-          reasons.push('conta do Melhor Envio não conectada no Painel Admin');
+          if (sessionReason === 'sandbox_mismatch') {
+            reasons.push(
+              'token salvo pertence a outro ambiente (Sandbox/Produção) — reconecte a conta no Painel Admin'
+            );
+          } else if (sessionReason === 'decrypt_failed') {
+            reasons.push(
+              'token salvo inválido após troca de MELHOR_ENVIO_CLIENT_SECRET — reconecte a conta no Painel Admin'
+            );
+          } else if (sessionReason === 'expired' || sessionReason === 'refresh_failed') {
+            reasons.push(
+              'token expirado e não foi possível renovar — reconecte a conta no Painel Admin'
+            );
+          } else {
+            reasons.push('conta do Melhor Envio não conectada no Painel Admin');
+          }
         }
         if (!fromCep) {
           reasons.push('CEP de origem não cadastrado no Painel Admin');
@@ -4495,6 +4737,7 @@ async function startServer() {
         res.status(!session || !configured ? 503 : 400).json({
           error: `Cotação automática indisponível (${reasons.join(' e ')}). O frete grátis continua garantido para seu pedido.`,
           missing,
+          sessionReason,
         });
       } else {
         res.status(503).json({
@@ -4563,11 +4806,20 @@ async function startServer() {
       );
 
       if (!result.ok || !Array.isArray(result.data)) {
+        const apiMessage = extractMelhorEnvioError(
+          result.data,
+          'Não foi possível calcular o frete no Melhor Envio.'
+        );
+        if (result.ok && !Array.isArray(result.data)) {
+          console.error(
+            `[MELHOR_ENVIO_API_ERROR] POST ${getMelhorEnvioBaseUrl()}/api/v2/me/shipment/calculate -> HTTP ${result.status} | resposta inesperada (não é array)`
+          );
+        }
         res.status(result.status >= 400 && result.status < 500 ? result.status : 500).json({
-          error: extractMelhorEnvioError(
-            result.data,
-            'Não foi possível calcular o frete no Melhor Envio.'
-          ),
+          error:
+            result.status === 401 && isAdminCaller
+              ? `Token do Melhor Envio recusado (HTTP 401): ${apiMessage}. Reconecte a conta no Painel Admin.`
+              : apiMessage,
         });
         return;
       }
@@ -4617,12 +4869,18 @@ async function startServer() {
     } catch (err) {
       console.error('Failed to read saved sender:', err?.message || err);
     }
-    const fromParty = normalizeSenderForStorage(storedSender);
+    const { sender: fromParty, missingFields: senderMissing } =
+      validateSenderFields(storedSender);
     const from = toMelhorEnvioParty(fromParty);
     if (!from) {
+      console.error(
+        `[MELHOR_ENVIO_CART_ERROR] Dados do remetente (from) incompletos para pedido ${orderCode}: ${senderMissing.join(', ')}`
+      );
       res.status(400).json({
         error:
-          'Cadastre e salve os dados completos do remetente no Painel Administrativo antes de gerar etiquetas.',
+          senderMissing.length > 0
+            ? `Complete e salve os dados do remetente no Painel Administrativo antes de gerar etiquetas (faltando: ${senderMissing.join(', ')}).`
+            : 'Cadastre e salve os dados completos do remetente no Painel Administrativo antes de gerar etiquetas.',
       });
       return;
     }

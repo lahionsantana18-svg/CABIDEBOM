@@ -29,16 +29,17 @@ function stripSurroundingQuotes(raw) {
 }
 
 function decodePemMaterial(raw) {
-  const trimmed = stripSurroundingQuotes(raw);
+  const trimmed = stripSurroundingQuotes(String(raw ?? '').replace(/^\uFEFF/, ''));
   if (!trimmed) return '';
-  if (trimmed.includes('-----BEGIN')) {
-    return trimmed.replace(/\\n/g, '\n');
+  const normalized = trimmed.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+  if (normalized.includes('-----BEGIN')) {
+    return normalized.replace(/\\n/g, '\n');
   }
   // Support base64-encoded PEM values for hosting panels that strip newlines
   try {
-    const decoded = Buffer.from(trimmed, 'base64').toString('utf8').trim();
+    const decoded = Buffer.from(normalized, 'base64').toString('utf8').replace(/^\uFEFF/, '').trim();
     if (decoded.includes('-----BEGIN')) {
-      return decoded;
+      return decoded.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
     }
   } catch {
     // Fall through and return empty string (do not accept arbitrary strings)
@@ -58,18 +59,18 @@ function resolveCertFilePath(rawPath) {
 
 function readPemFromPath(rawPath) {
   const p = stripSurroundingQuotes(rawPath);
-  if (!p) return { pem: '', error: null };
+  if (!p) return { pem: '', error: null, resolvedPath: '' };
   const resolved = resolveCertFilePath(p);
   if (!fs.existsSync(resolved)) {
-    return { pem: '', error: 'file_not_found' };
+    return { pem: '', error: 'file_not_found', resolvedPath: resolved };
   }
   try {
     const content = fs.readFileSync(resolved, 'utf8');
     const pem = decodePemMaterial(content);
-    if (!pem) return { pem: '', error: 'invalid_pem_format' };
-    return { pem, error: null };
+    if (!pem) return { pem: '', error: 'invalid_pem_format', resolvedPath: resolved };
+    return { pem, error: null, resolvedPath: resolved };
   } catch {
-    return { pem: '', error: 'unreadable_file' };
+    return { pem: '', error: 'unreadable_file', resolvedPath: resolved };
   }
 }
 
@@ -80,20 +81,47 @@ export function getCoraConfig() {
   const clientId = stripSurroundingQuotes(process.env.CORA_CLIENT_ID);
   const webhookSecret = stripSurroundingQuotes(process.env.CORA_WEBHOOK_SECRET);
 
-  let certPem = decodePemMaterial(process.env.CORA_CERT_PEM);
+  const hasCertPath = Boolean(stripSurroundingQuotes(process.env.CORA_CERT_PATH));
+  const hasKeyPath = Boolean(stripSurroundingQuotes(process.env.CORA_KEY_PATH));
+
+  let certPem = '';
   let certError = null;
-  if (!certPem && process.env.CORA_CERT_PATH) {
+  let certSource = 'missing';
+  if (hasCertPath) {
     const loaded = readPemFromPath(process.env.CORA_CERT_PATH);
     certPem = loaded.pem;
     certError = loaded.error;
+    if (certPem) certSource = 'CORA_CERT_PATH';
+  }
+  if (!certPem && process.env.CORA_CERT_PEM) {
+    const inlineCert = decodePemMaterial(process.env.CORA_CERT_PEM);
+    if (inlineCert) {
+      certPem = inlineCert;
+      certSource = 'CORA_CERT_PEM';
+      certError = null;
+    } else if (!certError) {
+      certError = 'invalid_pem_format';
+    }
   }
 
-  let keyPem = decodePemMaterial(process.env.CORA_KEY_PEM);
+  let keyPem = '';
   let keyError = null;
-  if (!keyPem && process.env.CORA_KEY_PATH) {
+  let keySource = 'missing';
+  if (hasKeyPath) {
     const loaded = readPemFromPath(process.env.CORA_KEY_PATH);
     keyPem = loaded.pem;
     keyError = loaded.error;
+    if (keyPem) keySource = 'CORA_KEY_PATH';
+  }
+  if (!keyPem && process.env.CORA_KEY_PEM) {
+    const inlineKey = decodePemMaterial(process.env.CORA_KEY_PEM);
+    if (inlineKey) {
+      keyPem = inlineKey;
+      keySource = 'CORA_KEY_PEM';
+      keyError = null;
+    } else if (!keyError) {
+      keyError = 'invalid_pem_format';
+    }
   }
 
   const missing = [];
@@ -101,14 +129,14 @@ export function getCoraConfig() {
   if (!certPem) {
     missing.push(
       certError
-        ? `CORA_CERT_PATH (${certError})`
+        ? `${hasCertPath ? 'CORA_CERT_PATH' : 'CORA_CERT_PEM'} (${certError})`
         : 'CORA_CERT_PATH / CORA_CERT_PEM'
     );
   }
   if (!keyPem) {
     missing.push(
       keyError
-        ? `CORA_KEY_PATH (${keyError})`
+        ? `${hasKeyPath ? 'CORA_KEY_PATH' : 'CORA_KEY_PEM'} (${keyError})`
         : 'CORA_KEY_PATH / CORA_KEY_PEM'
     );
   }
@@ -137,6 +165,12 @@ export function getCoraConfig() {
     clientId,
     certPem,
     keyPem,
+    certSource,
+    keySource,
+    certError,
+    keyError,
+    hasCertPath,
+    hasKeyPath,
     webhookSecret,
     boletoDueBusinessDays,
     pixDueDays,
@@ -151,12 +185,49 @@ export function isCoraConfigured() {
 
 export function getCoraPublicStatus() {
   const cfg = getCoraConfig();
+  const recommendations = [];
+  if (!cfg.clientId) {
+    recommendations.push('Defina CORA_CLIENT_ID no painel da Hostinger.');
+  }
+  if (!cfg.certPem) {
+    recommendations.push(
+      cfg.certError === 'file_not_found'
+        ? 'O arquivo apontado por CORA_CERT_PATH não foi encontrado no servidor.'
+        : cfg.certError === 'unreadable_file'
+        ? 'Sem permissão de leitura no arquivo apontado por CORA_CERT_PATH.'
+        : cfg.certError === 'invalid_pem_format'
+        ? 'O certificado informado em CORA_CERT_PATH / CORA_CERT_PEM não está em formato PEM válido (-----BEGIN...).'
+        : 'Defina CORA_CERT_PATH apontando para certificate.pem (recomendado na Hostinger) ou CORA_CERT_PEM.'
+    );
+  }
+  if (!cfg.keyPem) {
+    recommendations.push(
+      cfg.keyError === 'file_not_found'
+        ? 'O arquivo apontado por CORA_KEY_PATH não foi encontrado no servidor.'
+        : cfg.keyError === 'unreadable_file'
+        ? 'Sem permissão de leitura no arquivo apontado por CORA_KEY_PATH.'
+        : cfg.keyError === 'invalid_pem_format'
+        ? 'A chave privada informada em CORA_KEY_PATH / CORA_KEY_PEM não está em formato PEM válido (-----BEGIN...).'
+        : 'Defina CORA_KEY_PATH apontando para private-key.key (recomendado na Hostinger) ou CORA_KEY_PEM.'
+    );
+  }
   return {
     configured: cfg.configured,
     mode: 'mtls_direct',
     env: cfg.env,
     baseUrl: cfg.baseUrl,
+    clientIdConfigured: Boolean(cfg.clientId),
+    certConfigured: Boolean(cfg.certPem),
+    certSource: cfg.certSource,
+    certError: cfg.certError,
+    keyConfigured: Boolean(cfg.keyPem),
+    keySource: cfg.keySource,
+    keyError: cfg.keyError,
     missing: cfg.missing,
+    recommendation:
+      recommendations.length > 0
+        ? recommendations.join(' ')
+        : 'Credenciais e certificados mTLS da Cora carregados corretamente.',
     boletoDueBusinessDays: cfg.boletoDueBusinessDays,
     pixDueDays: cfg.pixDueDays,
     webhookSecretConfigured: Boolean(cfg.webhookSecret),
