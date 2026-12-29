@@ -16,6 +16,14 @@ import { WebSocket, WebSocketServer } from 'ws';
 import { db, getDatabaseMode, initDatabase } from './server/db.js';
 import { isMailerConfigured, sendPasswordResetEmail } from './server/mailer.js';
 import {
+  createCoraPixInvoice,
+  getCoraInvoice,
+  getCoraPublicStatus,
+  isCoraConfigured,
+  payCoraStageInvoice,
+  verifyCoraWebhookSecret,
+} from './server/cora.js';
+import {
   ADMIN_SESSION_TTL_MS,
   RESET_TTL_MS,
   SESSION_COOKIE_NAME,
@@ -1192,6 +1200,138 @@ function summarizeModerationCounts(list) {
 
 const WHATSAPP_CLICKS_KEY = 'whatsapp_clicks_v1';
 const FLASH_SALE_CONFIG_KEY = 'flash_sale_config_v1';
+const CORA_PAYMENTS_KEY = 'cora_payments_v1';
+const CORA_WEBHOOK_EVENTS_KEY = 'cora_webhook_events_v1';
+const MAX_STORED_CORA_WEBHOOK_EVENTS = 1000;
+const CORA_POLL_SYNC_COOLDOWN_MS = 10_000;
+
+async function loadCoraPaymentsMap() {
+  try {
+    const raw = await db.getStoreSetting(CORA_PAYMENTS_KEY);
+    return raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+  } catch {
+    return {};
+  }
+}
+
+async function saveCoraPaymentRecord(orderCode, record) {
+  const map = await loadCoraPaymentsMap();
+  map[orderCode] = record;
+  await db.setStoreSetting(CORA_PAYMENTS_KEY, map);
+  return record;
+}
+
+async function findCoraPaymentByInvoiceId(invoiceId) {
+  if (!invoiceId) return null;
+  const map = await loadCoraPaymentsMap();
+  for (const [orderCode, rec] of Object.entries(map)) {
+    if (rec && rec.coraInvoiceId === invoiceId) {
+      return { orderCode, record: rec };
+    }
+  }
+  return null;
+}
+
+async function loadCoraWebhookEvents() {
+  try {
+    const raw = await db.getStoreSetting(CORA_WEBHOOK_EVENTS_KEY);
+    return Array.isArray(raw) ? raw : [];
+  } catch {
+    return [];
+  }
+}
+
+async function hasProcessedCoraWebhookEvent(eventId) {
+  if (!eventId) return false;
+  const events = await loadCoraWebhookEvents();
+  return events.some((e) => e && e.id === eventId);
+}
+
+async function markCoraWebhookEventProcessed(eventId, eventType, resourceId) {
+  if (!eventId) return;
+  const events = await loadCoraWebhookEvents();
+  if (events.some((e) => e && e.id === eventId)) return;
+  events.unshift({
+    id: String(eventId).slice(0, 120),
+    type: String(eventType || '').slice(0, 60),
+    resourceId: String(resourceId || '').slice(0, 120),
+    processedAt: new Date().toISOString(),
+  });
+  await db.setStoreSetting(
+    CORA_WEBHOOK_EVENTS_KEY,
+    events.slice(0, MAX_STORED_CORA_WEBHOOK_EVENTS)
+  );
+}
+
+async function verifyAndSyncCoraOrder(orderCode, { expectedInvoiceId = null } = {}) {
+  const order = await db.findOrderByCode(orderCode);
+  if (!order) {
+    return { ok: false, reason: 'order_not_found', order: null, payment: null };
+  }
+  const map = await loadCoraPaymentsMap();
+  const payment = map[orderCode] || null;
+  if (!payment?.coraInvoiceId) {
+    return { ok: false, reason: 'no_cora_invoice', order, payment };
+  }
+  if (expectedInvoiceId && payment.coraInvoiceId !== expectedInvoiceId) {
+    return { ok: false, reason: 'invoice_mismatch', order, payment };
+  }
+
+  // Already confirmed paid/delivered — idempotent return
+  if (order.status === 'paid' || order.status === 'delivered') {
+    return { ok: true, alreadyPaid: true, order, payment };
+  }
+
+  const invoice = await getCoraInvoice(payment.coraInvoiceId);
+  const expectedAmountCents = Math.round(Number(order.total) * 100);
+  const nowIso = new Date().toISOString();
+
+  const updatedPayment = {
+    ...payment,
+    rawStatus: invoice.status,
+    lastCheckedAt: nowIso,
+    emv: payment.emv || invoice.emv || null,
+  };
+
+  if (invoice.status === 'PAID') {
+    const idMatches = invoice.id === payment.coraInvoiceId;
+    const codeMatches = invoice.code === order.code;
+    const amountMatches =
+      Number.isFinite(invoice.totalAmountCents) &&
+      invoice.totalAmountCents === expectedAmountCents;
+
+    if (!idMatches || !codeMatches || !amountMatches) {
+      console.error('Cora payment verification mismatch for order', {
+        orderCode: order.code,
+        idMatches,
+        codeMatches,
+        amountMatches,
+      });
+      updatedPayment.verificationError = 'mismatch';
+      await saveCoraPaymentRecord(order.code, updatedPayment);
+      return { ok: false, reason: 'verification_mismatch', order, payment: updatedPayment };
+    }
+
+    updatedPayment.status = 'paid';
+    updatedPayment.paidAt = invoice.paidAt || nowIso;
+    updatedPayment.verificationError = null;
+    await saveCoraPaymentRecord(order.code, updatedPayment);
+    const updatedOrder = await db.updateOrderStatus(order.code, 'paid');
+    return {
+      ok: true,
+      alreadyPaid: false,
+      markedPaid: true,
+      order: updatedOrder || { ...order, status: 'paid' },
+      payment: updatedPayment,
+    };
+  }
+
+  if (invoice.status === 'CANCELLED') {
+    updatedPayment.status = 'cancelled';
+  }
+  await saveCoraPaymentRecord(order.code, updatedPayment);
+  return { ok: true, markedPaid: false, order, payment: updatedPayment };
+}
 const ALLOWED_CLICK_PRODUCTS = new Set(['veludo', 'madeira', 'oferta_relampago']);
 const CLICK_RETENTION_MS = 35 * 24 * 60 * 60 * 1000;
 const MAX_STORED_CLICKS = 25000;
@@ -1397,6 +1537,7 @@ async function startServer() {
   const writeRateLimiter = createRateLimiter({ windowMs: 60_000, max: 30 });
   const reviewRateLimiter = createRateLimiter({ windowMs: 15 * 60_000, max: 3 });
   const trackClickRateLimiter = createRateLimiter({ windowMs: 60_000, max: 60 });
+  const webhookRateLimiter = createRateLimiter({ windowMs: 60_000, max: 120 });
   const authRateLimiter = createRateLimiter({ windowMs: 60_000, max: 20 });
   const loginRateLimiter = createRateLimiter({ windowMs: 5 * 60_000, max: 20 });
   const recentReviewDigests = new Map();
@@ -2669,18 +2810,6 @@ async function startServer() {
           ? session.userId
           : null;
 
-      const created = await db.createOrder({
-        code,
-        customerId: linkedCustomerId,
-        firstName,
-        city,
-        items,
-        total: computedTotal,
-        status: 'awaiting_payment',
-        deliveryStatus: 'pending',
-        createdAt: new Date().toISOString(),
-      });
-
       // Store private delivery recipient snapshot separately for admin label generation (never exposed publicly)
       let recipientSnapshot = normalizeRecipientSnapshot(req.body?.recipient, city);
       if (linkedCustomerId) {
@@ -2703,11 +2832,122 @@ async function startServer() {
           };
         }
       }
+
+      const coraStatus = getCoraPublicStatus();
+      if (coraStatus.configured) {
+        const docDigits = normalizeDocumentDigits(recipientSnapshot?.document);
+        if (docDigits.length !== 11 && docDigits.length !== 14) {
+          res.status(400).json({
+            error: 'Informe um CPF (11 dígitos) ou CNPJ (14 dígitos) válido para emitir a cobrança Pix na Cora.',
+          });
+          return;
+        }
+        const zipDigits = normalizeCep(recipientSnapshot?.postalCode);
+        if (
+          zipDigits.length !== 8 ||
+          !recipientSnapshot?.address ||
+          !recipientSnapshot?.number ||
+          !recipientSnapshot?.district ||
+          !recipientSnapshot?.city
+        ) {
+          res.status(400).json({
+            error: 'Preencha endereço completo (CEP, rua, número, bairro e cidade) para emitir a cobrança Pix.',
+          });
+          return;
+        }
+      }
+
+      const created = await db.createOrder({
+        code,
+        customerId: linkedCustomerId,
+        firstName,
+        city,
+        items,
+        total: computedTotal,
+        status: 'awaiting_payment',
+        deliveryStatus: 'pending',
+        createdAt: new Date().toISOString(),
+      });
+
       if (recipientSnapshot && (recipientSnapshot.name || recipientSnapshot.postalCode || recipientSnapshot.address)) {
         await db.saveOrderShippingDetails(code, recipientSnapshot);
       }
 
-      res.status(201).json({ order: await buildOrderSummaryAsync(created) });
+      const orderSummary = await buildOrderSummaryAsync(created);
+      if (!coraStatus.configured) {
+        res.status(201).json({
+          order: orderSummary,
+          payment: {
+            provider: 'cora',
+            configured: false,
+            env: coraStatus.env,
+            status: 'awaiting_payment',
+            message:
+              'A cobrança Pix dinâmica da Cora ainda aguarda configuração das credenciais e certificados no servidor.',
+          },
+        });
+        return;
+      }
+
+      try {
+        const amountCents = Math.round(computedTotal * 100);
+        const invoice = await createCoraPixInvoice({
+          orderCode: code,
+          amountCents,
+          customer: recipientSnapshot,
+          items,
+        });
+
+        await saveCoraPaymentRecord(code, {
+          provider: 'cora',
+          env: invoice.env,
+          coraInvoiceId: invoice.invoiceId,
+          status: 'awaiting_payment',
+          rawStatus: invoice.rawStatus,
+          amountCents: invoice.totalAmountCents,
+          emv: invoice.emv,
+          dueDate: invoice.dueDate,
+          createdAt: new Date().toISOString(),
+          lastCheckedAt: new Date().toISOString(),
+          paidAt: null,
+        });
+
+        if (!invoice.emv) {
+          res.status(502).json({
+            error:
+              'A Cora criou a cobrança, mas não retornou o código Pix Copia e Cola. Confirme se há uma chave Pix cadastrada na conta Cora.',
+            orderCode: code,
+          });
+          return;
+        }
+
+        res.status(201).json({
+          order: orderSummary,
+          payment: {
+            provider: 'cora',
+            configured: true,
+            env: invoice.env,
+            status: 'awaiting_payment',
+            invoiceId: invoice.invoiceId,
+            pixEmv: invoice.emv,
+            dueDate: invoice.dueDate,
+          },
+        });
+      } catch (coraErr) {
+        console.error('Cora create Pix invoice failed:', coraErr?.code || coraErr?.message || coraErr);
+        const httpStatus =
+          coraErr?.code === 'CORA_INVALID_DOCUMENT' ||
+          coraErr?.code === 'CORA_INVALID_ADDRESS' ||
+          coraErr?.code === 'CORA_INVALID_AMOUNT'
+            ? 400
+            : 502;
+        res.status(httpStatus).json({
+          error:
+            coraErr?.message ||
+            'Não foi possível gerar a cobrança Pix na Cora no momento.',
+          orderCode: code,
+        });
+      }
     } catch (err) {
       if (err?.code === 'ER_DUP_ENTRY') {
         res.status(409).json({ error: 'Já existe um pedido com este código.' });
@@ -2715,6 +2955,226 @@ async function startServer() {
       }
       console.error('Failed to persist order:', err?.message || err);
       res.status(500).json({ error: 'Não foi possível salvar o pedido agora.' });
+    }
+  });
+
+  app.get('/api/orders/:code/payment-status', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const code = normalizeOrderCode(req.params.code);
+    if (!code) {
+      res.status(400).json({ error: 'Código de pedido inválido.' });
+      return;
+    }
+    try {
+      let order = await db.findOrderByCode(code);
+      if (!order) {
+        res.status(404).json({ error: 'Pedido não encontrado.' });
+        return;
+      }
+      const coraStatus = getCoraPublicStatus();
+      const map = await loadCoraPaymentsMap();
+      let payment = map[code] || null;
+
+      // Optionally sync with Cora (server-side mTLS) at most once every 10s while awaiting payment
+      if (
+        coraStatus.configured &&
+        payment?.coraInvoiceId &&
+        order.status === 'awaiting_payment'
+      ) {
+        const lastMs = payment.lastCheckedAt ? new Date(payment.lastCheckedAt).getTime() : 0;
+        if (!Number.isFinite(lastMs) || Date.now() - lastMs >= CORA_POLL_SYNC_COOLDOWN_MS) {
+          try {
+            const syncRes = await verifyAndSyncCoraOrder(code);
+            if (syncRes.order) order = syncRes.order;
+            if (syncRes.payment) payment = syncRes.payment;
+          } catch (err) {
+            console.error('Cora status sync failed:', err?.code || err?.message || err);
+          }
+        }
+      }
+
+      const normalizedStatus = order.status || 'awaiting_payment';
+      res.json({
+        code: order.code,
+        status: normalizedStatus,
+        paidAt: payment?.paidAt || null,
+        provider: 'cora',
+        configured: coraStatus.configured,
+        env: payment?.env || coraStatus.env,
+        invoiceId: payment?.coraInvoiceId || null,
+        pixEmv: normalizedStatus === 'awaiting_payment' ? payment?.emv || null : null,
+        dueDate: payment?.dueDate || null,
+      });
+    } catch (err) {
+      console.error('Get order payment status error:', err?.message || err);
+      res.status(500).json({ error: 'Erro ao consultar status do pagamento.' });
+    }
+  });
+
+  // Official Banco Cora Webhook receiver (Integração Direta)
+  // SECURITY: Never trust webhook headers alone — always verify invoice status via mTLS GET /v2/invoices/{id}
+  app.post('/api/webhooks/cora', webhookRateLimiter, async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    if (!verifyCoraWebhookSecret(req)) {
+      res.status(401).json({ error: 'Unauthorized webhook.' });
+      return;
+    }
+
+    const eventId = String(req.get('webhook-event-id') || '').trim();
+    const eventType = String(req.get('webhook-event-type') || '').trim().toLowerCase();
+    const resourceId = String(req.get('webhook-resource-id') || '').trim();
+
+    if (!resourceId || !eventType) {
+      res.status(400).json({ error: 'Missing webhook headers.' });
+      return;
+    }
+
+    if (eventId && (await hasProcessedCoraWebhookEvent(eventId))) {
+      res.json({ ok: true, duplicate: true });
+      return;
+    }
+
+    if (eventType !== 'invoice.paid') {
+      res.json({ ok: true, ignored: true });
+      return;
+    }
+
+    if (!isCoraConfigured()) {
+      res.status(503).json({ error: 'Cora integration not configured.' });
+      return;
+    }
+
+    try {
+      const match = await findCoraPaymentByInvoiceId(resourceId);
+      if (!match) {
+        res.json({ ok: true, ignored: true });
+        return;
+      }
+
+      const result = await verifyAndSyncCoraOrder(match.orderCode, {
+        expectedInvoiceId: resourceId,
+      });
+      if (result.ok) {
+        await markCoraWebhookEventProcessed(eventId, eventType, resourceId);
+        res.json({ ok: true, status: result.order?.status || 'awaiting_payment' });
+        return;
+      }
+
+      // Return 200 on mismatch so we don't spin infinitely, while keeping order unpaid
+      if (result.reason === 'verification_mismatch' || result.reason === 'invoice_mismatch') {
+        await markCoraWebhookEventProcessed(eventId, eventType, resourceId);
+        res.json({ ok: true, verified: false });
+        return;
+      }
+
+      res.status(422).json({ ok: false, reason: result.reason });
+    } catch (err) {
+      console.error('Cora webhook verification error:', err?.code || err?.message || err);
+      res.status(502).json({ error: 'Could not verify payment with Cora.' });
+    }
+  });
+
+  app.get('/api/admin/cora/status', requireAdmin, (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.json(getCoraPublicStatus());
+  });
+
+  app.post('/api/admin/orders/:code/sync-cora', requireAdmin, writeRateLimiter, async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const code = normalizeOrderCode(req.params.code);
+    if (!code) {
+      res.status(400).json({ error: 'Código de pedido inválido.' });
+      return;
+    }
+    if (!isCoraConfigured()) {
+      res.status(400).json({
+        error: 'Credenciais e certificados da Cora ainda não estão configurados no servidor.',
+      });
+      return;
+    }
+    try {
+      const result = await verifyAndSyncCoraOrder(code);
+      if (result.reason === 'order_not_found') {
+        res.status(404).json({ error: 'Pedido não encontrado.' });
+        return;
+      }
+      if (result.reason === 'no_cora_invoice') {
+        res.status(404).json({
+          error: 'Este pedido não possui uma cobrança Pix vinculada na Cora.',
+        });
+        return;
+      }
+      if (result.reason === 'verification_mismatch') {
+        res.status(409).json({
+          error: 'Divergência detectada entre o pedido e a cobrança na Cora. Status mantido por segurança.',
+        });
+        return;
+      }
+      res.json({
+        order: await buildOrderSummaryAsync(result.order),
+        coraStatus: result.payment?.rawStatus || null,
+        paidAt: result.payment?.paidAt || null,
+      });
+    } catch (err) {
+      console.error('Admin sync Cora error:', err?.code || err?.message || err);
+      res.status(502).json({
+        error: err?.message || 'Falha ao consultar a cobrança na Cora.',
+      });
+    }
+  });
+
+  // Admin-only Stage/Sandbox helper: invokes Cora Stage /v2/invoices/pay (never runs in production)
+  // and immediately re-verifies payment status via mTLS GET /v2/invoices/{id}.
+  app.post('/api/admin/orders/:code/cora-stage-pay', requireAdmin, writeRateLimiter, async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const code = normalizeOrderCode(req.params.code);
+    if (!code) {
+      res.status(400).json({ error: 'Código de pedido inválido.' });
+      return;
+    }
+    const coraStatus = getCoraPublicStatus();
+    if (coraStatus.env !== 'stage') {
+      res.status(403).json({
+        error: 'Operação de pagamento de teste bloqueada em produção.',
+      });
+      return;
+    }
+    if (!coraStatus.configured) {
+      res.status(400).json({
+        error: 'Credenciais e certificados da Cora Stage ainda não estão configurados no servidor.',
+      });
+      return;
+    }
+    try {
+      const map = await loadCoraPaymentsMap();
+      const payment = map[code] || null;
+      if (!payment?.coraInvoiceId) {
+        res.status(404).json({
+          error: 'Este pedido não possui uma cobrança Pix vinculada na Cora.',
+        });
+        return;
+      }
+
+      await payCoraStageInvoice(payment.coraInvoiceId);
+      const result = await verifyAndSyncCoraOrder(code);
+      if (!result.ok) {
+        res.status(409).json({
+          error:
+            'Solicitação enviada à Cora Stage, mas a confirmação da cobrança ainda está pendente ou apresentou divergência.',
+        });
+        return;
+      }
+      res.json({
+        order: await buildOrderSummaryAsync(result.order),
+        coraStatus: result.payment?.rawStatus || null,
+        paidAt: result.payment?.paidAt || null,
+      });
+    } catch (err) {
+      console.error('Admin Cora stage pay error:', err?.code || err?.message || err);
+      const httpStatus = err?.code === 'CORA_STAGE_ONLY' ? 403 : 502;
+      res.status(httpStatus).json({
+        error: err?.message || 'Falha ao executar pagamento de teste na Cora Stage.',
+      });
     }
   });
 
@@ -3909,6 +4369,14 @@ async function startServer() {
       order = await db.findOrderByCode(orderCode);
       if (!order) {
         res.status(404).json({ error: 'Pedido não encontrado.' });
+        return;
+      }
+      const orderStatus = String(order.status || 'awaiting_payment');
+      if (orderStatus !== 'paid' && orderStatus !== 'delivered') {
+        res.status(409).json({
+          error:
+            'Pagamento não confirmado. A etiqueta do Melhor Envio só é liberada após a confirmação bancária real do Pix na Cora.',
+        });
         return;
       }
       savedRecipient = await db.getOrderShippingDetails(orderCode);

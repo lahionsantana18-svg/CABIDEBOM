@@ -87,6 +87,14 @@ export default function AdminMelhorEnvioTab({
   const [loadingShipments, setLoadingShipments] = useState(false);
   const [confirmCancelId, setConfirmCancelId] = useState<string | null>(null);
   const [cancellingId, setCancellingId] = useState<string | null>(null);
+  const [coraStatus, setCoraStatus] = useState<{
+    configured: boolean;
+    env: string;
+    missing: string[];
+    webhookPath: string;
+  } | null>(null);
+  const [syncingCora, setSyncingCora] = useState(false);
+  const [payingStageCora, setPayingStageCora] = useState(false);
 
   // Quick quote test (works even with 0 orders)
   const [testDestCep, setTestDestCep] = useState('01001-000');
@@ -233,11 +241,109 @@ export default function AdminMelhorEnvioTab({
     }
   }, [authHeaders]);
 
+  const loadCoraStatus = useCallback(async () => {
+    try {
+      const res = await fetch('/api/admin/cora/status', {
+        credentials: 'include',
+        headers: authHeaders(),
+      });
+      if (!res.ok) return;
+      const data = await res.json().catch(() => null);
+      if (data && typeof data.configured === 'boolean') {
+        setCoraStatus({
+          configured: data.configured,
+          env: String(data.env || 'stage'),
+          missing: Array.isArray(data.missing) ? data.missing : [],
+          webhookPath: String(data.webhookPath || '/api/webhooks/cora'),
+        });
+      }
+    } catch {
+      // Ignore transient status fetch failure
+    }
+  }, [authHeaders]);
+
+  const handleSyncCoraOrder = async () => {
+    if (!selectedOrder) return;
+    setSyncingCora(true);
+    setErrorMsg('');
+    setSuccessMsg('');
+    try {
+      const res = await fetch(
+        `/api/admin/orders/${encodeURIComponent(selectedOrder.code)}/sync-cora`,
+        {
+          method: 'POST',
+          credentials: 'include',
+          headers: authHeaders(),
+        }
+      );
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setErrorMsg(
+          data?.error || 'Não foi possível verificar o pagamento na Cora.'
+        );
+        return;
+      }
+      await loadOrders();
+      if (data?.order?.status === 'paid' || data?.order?.status === 'delivered') {
+        setSuccessMsg(
+          `Pagamento confirmado na Cora para o pedido #${selectedOrder.code}. Etiqueta liberada!`
+        );
+      } else {
+        setSuccessMsg(
+          `Status consultado na Cora: ${data?.coraStatus || 'aguardando pagamento'}.`
+        );
+      }
+    } catch {
+      setErrorMsg('Erro de conexão ao consultar pagamento na Cora.');
+    } finally {
+      setSyncingCora(false);
+    }
+  };
+
+  const handleStagePayCoraOrder = async () => {
+    if (!selectedOrder) return;
+    setPayingStageCora(true);
+    setErrorMsg('');
+    setSuccessMsg('');
+    try {
+      const res = await fetch(
+        `/api/admin/orders/${encodeURIComponent(selectedOrder.code)}/cora-stage-pay`,
+        {
+          method: 'POST',
+          credentials: 'include',
+          headers: authHeaders(),
+        }
+      );
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setErrorMsg(
+          data?.error || 'Não foi possível liquidar a cobrança na Cora Stage.'
+        );
+        return;
+      }
+      await loadOrders();
+      if (data?.order?.status === 'paid' || data?.order?.status === 'delivered') {
+        setSuccessMsg(
+          `Cobrança liquidada na Cora Stage e confirmada como PAGO para #${selectedOrder.code}. Etiqueta liberada!`
+        );
+      } else {
+        setSuccessMsg(
+          `Pagamento enviado à Cora Stage (status atual: ${data?.coraStatus || 'aguardando'}).`
+        );
+      }
+    } catch {
+      setErrorMsg('Erro de conexão ao liquidar cobrança na Cora Stage.');
+    } finally {
+      setPayingStageCora(false);
+    }
+  };
+
   useEffect(() => {
     void loadStatus();
     void loadOrders();
     void loadShipments();
-  }, [loadStatus, loadOrders, loadShipments]);
+    void loadCoraStatus();
+  }, [loadStatus, loadOrders, loadShipments, loadCoraStatus]);
 
   useEffect(() => {
     if (status?.connected) {
@@ -1201,6 +1307,33 @@ export default function AdminMelhorEnvioTab({
           enviado pelo navegador do cliente.
         </p>
 
+        {coraStatus && (
+          <div className="me-status-card" role="status">
+            <div className="me-status-row">
+              <div>
+                <strong className="me-helper">
+                  Banco Cora (Pix dinâmico):{' '}
+                  {coraStatus.configured
+                    ? `configurada (${coraStatus.env === 'production' ? 'Produção' : 'Sandbox'})`
+                    : `pendente (${coraStatus.env === 'production' ? 'Produção' : 'Sandbox'})`}
+                </strong>
+                <p className="me-helper">
+                  {coraStatus.configured
+                    ? `Webhook ativo em ${coraStatus.webhookPath}`
+                    : `Variáveis pendentes no servidor: ${coraStatus.missing.join(', ')}`}
+                </p>
+              </div>
+              <button
+                type="button"
+                className="link-btn"
+                onClick={() => void loadCoraStatus()}
+              >
+                Atualizar
+              </button>
+            </div>
+          </div>
+        )}
+
         <div className="field-group">
           <label htmlFor="adm-me-order" className="field-label">
             Selecione o pedido
@@ -1216,19 +1349,64 @@ export default function AdminMelhorEnvioTab({
                 ? 'Nenhum pedido registrado ainda'
                 : 'Escolha um pedido…'}
             </option>
-            {orders.map((ord) => (
-              <option key={ord.code} value={ord.code}>
-                #{ord.code} · {ord.firstName} · {ord.city} ·{' '}
-                {formatBRL(ord.total)} · {formatDateBR(ord.createdAt)}
-              </option>
-            ))}
+            {orders.map((ord) => {
+              const paidLabel =
+                ord.status === 'paid' || ord.status === 'delivered'
+                  ? 'PAGO'
+                  : 'Aguardando pagamento';
+              return (
+                <option key={ord.code} value={ord.code}>
+                  #{ord.code} · [{paidLabel}] · {ord.firstName} · {ord.city} ·{' '}
+                  {formatBRL(ord.total)} · {formatDateBR(ord.createdAt)}
+                </option>
+              );
+            })}
           </select>
         </div>
 
         {selectedOrder && (
           <>
             <div className="me-status-card">
-              <strong className="me-helper">Itens do pedido #{selectedOrder.code}</strong>
+              <div className="admin-detail-head">
+                <strong className="me-helper">
+                  Itens do pedido #{selectedOrder.code}
+                </strong>
+                <div className="admin-toolbar-actions">
+                  <span
+                    className={`status-tag${
+                      selectedOrder.status === 'paid' || selectedOrder.status === 'delivered'
+                        ? ' is-ok'
+                        : ''
+                    }`}
+                  >
+                    {selectedOrder.status === 'paid' || selectedOrder.status === 'delivered'
+                      ? 'Pagamento confirmado'
+                      : 'Aguardando pagamento'}
+                  </span>
+                  {selectedOrder.status !== 'paid' && selectedOrder.status !== 'delivered' && (
+                    <>
+                      <button
+                        type="button"
+                        className="link-btn"
+                        disabled={syncingCora || payingStageCora}
+                        onClick={() => void handleSyncCoraOrder()}
+                      >
+                        {syncingCora ? 'Consultando…' : 'Verificar na Cora'}
+                      </button>
+                      {coraStatus?.env === 'stage' && coraStatus?.configured && (
+                        <button
+                          type="button"
+                          className="link-btn"
+                          disabled={syncingCora || payingStageCora}
+                          onClick={() => void handleStagePayCoraOrder()}
+                        >
+                          {payingStageCora ? 'Pagando (Stage)…' : 'Pagar no Stage'}
+                        </button>
+                      )}
+                    </>
+                  )}
+                </div>
+              </div>
               <ul className="order-card-items">
                 {selectedOrder.items.map((it, idx) => (
                   <li key={`${selectedOrder.code}-${idx}`}>
@@ -1236,6 +1414,12 @@ export default function AdminMelhorEnvioTab({
                   </li>
                 ))}
               </ul>
+              {selectedOrder.status !== 'paid' && selectedOrder.status !== 'delivered' && (
+                <p className="me-helper">
+                  Por segurança, a geração de etiquetas do Melhor Envio permanece
+                  bloqueada até a confirmação bancária real do Pix pela Cora.
+                </p>
+              )}
             </div>
 
             <div className="me-grid-4">
@@ -1337,11 +1521,14 @@ export default function AdminMelhorEnvioTab({
                 !status?.connected ||
                 !status?.originConfigured ||
                 !selectedServiceId ||
-                workingStep !== null
+                workingStep !== null ||
+                (selectedOrder.status !== 'paid' && selectedOrder.status !== 'delivered')
               }
             >
               {workingStep === 'cart'
                 ? 'Enviando ao carrinho…'
+                : selectedOrder.status !== 'paid' && selectedOrder.status !== 'delivered'
+                ? 'Etiqueta bloqueada (aguardando pagamento na Cora)'
                 : 'A. Enviar pedido ao carrinho do Melhor Envio'}
             </button>
 

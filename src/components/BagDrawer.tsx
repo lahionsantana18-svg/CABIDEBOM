@@ -6,11 +6,9 @@ import {
   type CustomerUser,
 } from '../types/auth';
 import {
-  formatDisplayPixKey,
   isValidPaymentUrl,
   type StorePaymentConfig,
 } from '../config/store';
-import { buildPixPayload } from '../utils/pix';
 
 export interface BagItem {
   productId: 'veludo' | 'madeira';
@@ -113,7 +111,16 @@ export default function BagDrawer({
   const [pixPayload, setPixPayload] = useState('');
   const [pixQrUrl, setPixQrUrl] = useState('');
   const [copiedPix, setCopiedPix] = useState(false);
-  const [copiedKey, setCopiedKey] = useState(false);
+  const [paymentInfo, setPaymentInfo] = useState<{
+    configured: boolean;
+    env?: string;
+    status: string;
+    invoiceId?: string | null;
+    dueDate?: string | null;
+    paidAt?: string | null;
+    message?: string;
+  } | null>(null);
+  const [checkingPayment, setCheckingPayment] = useState(false);
 
   const subtotal = useMemo(
     () => items.reduce((sum, it) => sum + it.unitPrice * it.qty, 0),
@@ -151,9 +158,57 @@ export default function BagDrawer({
       setConfirmedOrder(null);
       setPixPayload('');
       setPixQrUrl('');
+      setPaymentInfo(null);
       setSubmitError('');
     }
   }, [open, step]);
+
+  // Poll backend payment status while awaiting confirmation from Cora
+  useEffect(() => {
+    if (
+      !open ||
+      step !== 'confirmed' ||
+      !confirmedOrder?.code ||
+      !paymentInfo?.configured ||
+      paymentInfo.status !== 'awaiting_payment'
+    ) {
+      return;
+    }
+
+    let cancelled = false;
+    const checkStatus = async () => {
+      try {
+        const res = await fetch(
+          `/api/orders/${encodeURIComponent(confirmedOrder.code)}/payment-status`,
+          { cache: 'no-store' }
+        );
+        if (!res.ok || cancelled) return;
+        const data = await res.json().catch(() => null);
+        if (!data || cancelled) return;
+        const nextStatus = String(data.status || 'awaiting_payment');
+        setPaymentInfo((prev) =>
+          prev
+            ? {
+                ...prev,
+                status: nextStatus,
+                paidAt: data.paidAt || prev.paidAt || null,
+              }
+            : prev
+        );
+      } catch {
+        // Keep current status on transient network error
+      }
+    };
+
+    const timer = window.setInterval(() => {
+      void checkStatus();
+    }, 5000);
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [open, step, confirmedOrder?.code, paymentInfo?.configured, paymentInfo?.status]);
 
   if (!open) return null;
 
@@ -284,18 +339,25 @@ export default function BagDrawer({
 
       const createdTotal = Number(data.order.total || subtotal);
       const createdCode = String(data.order.code || orderCode);
-      const payload = buildPixPayload({
-        key: storeConfig.pixKey,
-        keyType: storeConfig.pixKeyType,
-        merchantName: storeConfig.merchantName,
-        merchantCity: storeConfig.merchantCity,
-        amount: createdTotal,
-        txid: createdCode,
+      const serverPayment = data.payment || {};
+      const dynamicEmv =
+        typeof serverPayment.pixEmv === 'string' ? serverPayment.pixEmv.trim() : '';
+
+      setPaymentInfo({
+        configured: Boolean(serverPayment.configured),
+        env: typeof serverPayment.env === 'string' ? serverPayment.env : undefined,
+        status: String(serverPayment.status || data.order.status || 'awaiting_payment'),
+        invoiceId: serverPayment.invoiceId || null,
+        dueDate: serverPayment.dueDate || null,
+        paidAt: null,
+        message:
+          typeof serverPayment.message === 'string' ? serverPayment.message : undefined,
       });
-      setPixPayload(payload);
-      if (payload) {
+
+      setPixPayload(dynamicEmv);
+      if (dynamicEmv) {
         try {
-          const qr = await QRCode.toDataURL(payload, {
+          const qr = await QRCode.toDataURL(dynamicEmv, {
             width: 240,
             margin: 1,
           });
@@ -303,6 +365,8 @@ export default function BagDrawer({
         } catch {
           setPixQrUrl('');
         }
+      } else {
+        setPixQrUrl('');
       }
 
       setConfirmedOrder({
@@ -331,23 +395,39 @@ export default function BagDrawer({
     }
   };
 
-  const handleCopy = (text: string, which: 'pix' | 'key') => {
+  const handleCopy = (text: string) => {
     if (!text) return;
     navigator.clipboard?.writeText(text).catch(() => {});
-    if (which === 'pix') {
-      setCopiedPix(true);
-      window.setTimeout(() => setCopiedPix(false), 2000);
-    } else {
-      setCopiedKey(true);
-      window.setTimeout(() => setCopiedKey(false), 2000);
+    setCopiedPix(true);
+    window.setTimeout(() => setCopiedPix(false), 2000);
+  };
+
+  const handleManualCheckPayment = async () => {
+    if (!confirmedOrder?.code) return;
+    setCheckingPayment(true);
+    try {
+      const res = await fetch(
+        `/api/orders/${encodeURIComponent(confirmedOrder.code)}/payment-status`,
+        { cache: 'no-store' }
+      );
+      const data = await res.json().catch(() => null);
+      if (res.ok && data) {
+        setPaymentInfo((prev) =>
+          prev
+            ? {
+                ...prev,
+                status: String(data.status || prev.status),
+                paidAt: data.paidAt || prev.paidAt || null,
+              }
+            : prev
+        );
+      }
+    } finally {
+      setCheckingPayment(false);
     }
   };
 
   const selectedQuote = quotes.find((q) => q.id === selectedQuoteId) || null;
-  const displayPixKey = formatDisplayPixKey(
-    storeConfig.pixKey,
-    storeConfig.pixKeyType
-  );
   const hasCardUrl = isValidPaymentUrl(storeConfig.cardPaymentUrl);
 
   return (
@@ -397,10 +477,15 @@ export default function BagDrawer({
           {step === 'confirmed' && confirmedOrder ? (
             <div className="order-confirmed">
               <span className="confirmed-code">Pedido #{confirmedOrder.code}</span>
-              <h3 className="confirmed-title">Pedido recebido com sucesso!</h3>
+              <h3 className="confirmed-title">
+                {paymentInfo?.status === 'paid' || paymentInfo?.status === 'delivered'
+                  ? 'Pagamento confirmado!'
+                  : 'Pedido registrado — aguardando pagamento'}
+              </h3>
               <p className="confirmed-text">
-                Seu pedido já foi registrado no sistema e aparece para a nossa
-                equipe preparar o envio e a etiqueta do Melhor Envio.
+                {paymentInfo?.status === 'paid' || paymentInfo?.status === 'delivered'
+                  ? 'Recebemos a confirmação bancária do seu Pix pela Cora. Seu pedido já foi liberado para preparação e emissão da etiqueta no Melhor Envio.'
+                  : 'A etiqueta de envio e a preparação do pedido são liberadas automaticamente assim que a Cora confirmar o pagamento do Pix.'}
               </p>
 
               <div className="confirmed-summary">
@@ -422,6 +507,20 @@ export default function BagDrawer({
                   <span>Entrega</span>
                   <span>{confirmedOrder.city}</span>
                 </div>
+                <div className="drawer-summary-line">
+                  <span>Status</span>
+                  <span
+                    className={`status-tag${
+                      paymentInfo?.status === 'paid' || paymentInfo?.status === 'delivered'
+                        ? ' is-ok'
+                        : ''
+                    }`}
+                  >
+                    {paymentInfo?.status === 'paid' || paymentInfo?.status === 'delivered'
+                      ? 'Pago'
+                      : 'Aguardando pagamento'}
+                  </span>
+                </div>
                 <div className="drawer-total-row">
                   <span>Total do pedido</span>
                   <span className="drawer-total">
@@ -430,17 +529,25 @@ export default function BagDrawer({
                 </div>
               </div>
 
-              {pixPayload && (
+              {paymentInfo?.status === 'paid' || paymentInfo?.status === 'delivered' ? (
+                <div className="review-success-banner" role="status">
+                  Pagamento Pix confirmado automaticamente pelo Banco Cora.
+                </div>
+              ) : pixPayload ? (
                 <div className="pix-panel">
                   <div className="pix-status-row">
-                    <span>Pagamento via Pix</span>
-                    <span>CNPJ {displayPixKey}</span>
+                    <span>Pix dinâmico · Banco Cora</span>
+                    <span>
+                      {paymentInfo?.env === 'stage'
+                        ? 'Ambiente Sandbox'
+                        : 'Cobrança individual'}
+                    </span>
                   </div>
                   <div className="pix-qr-card">
                     {pixQrUrl && (
                       <img
                         src={pixQrUrl}
-                        alt="QR Code Pix para pagamento do pedido"
+                        alt="QR Code Pix dinâmico gerado pela Cora para este pedido"
                         className="pix-qr-img"
                       />
                     )}
@@ -448,7 +555,8 @@ export default function BagDrawer({
                       {formatBRL(confirmedOrder.total)}
                     </div>
                     <div className="pix-merchant">
-                      {storeConfig.merchantName} · {storeConfig.merchantCity}
+                      Pedido #{confirmedOrder.code}
+                      {paymentInfo?.dueDate ? ` · Venc. ${paymentInfo.dueDate}` : ''}
                     </div>
                   </div>
                   <div className="pix-code-box">
@@ -457,26 +565,34 @@ export default function BagDrawer({
                       className="pix-code-input"
                       rows={3}
                       value={pixPayload}
-                      aria-label="Código Pix Copia e Cola"
+                      aria-label="Código Pix Copia e Cola gerado pela Cora"
                     />
                     <button
                       type="button"
                       className="btn btn-primary btn-full"
-                      onClick={() => handleCopy(pixPayload, 'pix')}
+                      onClick={() => handleCopy(pixPayload)}
                     >
                       {copiedPix ? 'Código Pix copiado!' : 'Copiar Pix Copia e Cola'}
                     </button>
                   </div>
-                  <div className="pix-key-row">
-                    <span className="pix-key-val">{displayPixKey}</span>
-                    <button
-                      type="button"
-                      className="link-btn"
-                      onClick={() => handleCopy(storeConfig.pixKey, 'key')}
-                    >
-                      {copiedKey ? 'Copiada' : 'Copiar chave'}
-                    </button>
-                  </div>
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-full"
+                    disabled={checkingPayment}
+                    onClick={() => void handleManualCheckPayment()}
+                  >
+                    {checkingPayment
+                      ? 'Verificando pagamento…'
+                      : 'Já paguei — verificar status'}
+                  </button>
+                </div>
+              ) : (
+                <div className="pix-notice" role="status">
+                  <strong>Cobrança Pix dinâmica em preparação</strong>
+                  <span>
+                    {paymentInfo?.message ||
+                      'A cobrança Pix individual pela API do Banco Cora ainda aguarda configuração das credenciais e certificados no servidor.'}
+                  </span>
                 </div>
               )}
 
@@ -683,7 +799,7 @@ export default function BagDrawer({
                 </div>
                 <div className="field-group">
                   <label className="field-label" htmlFor="chk-cpf">
-                    CPF (para etiqueta)
+                    CPF / CNPJ (para Pix e etiqueta)
                   </label>
                   <input
                     id="chk-cpf"

@@ -1260,6 +1260,48 @@ export const db = {
     return { ...order, status: order.status || 'awaiting_payment' };
   },
 
+  async updateOrderStatus(code, nextStatus) {
+    const allowed = new Set(['awaiting_payment', 'paid', 'cancelled', 'delivered']);
+    if (!allowed.has(nextStatus)) {
+      throw new Error(`Invalid order status: ${nextStatus}`);
+    }
+    if (mode === 'mysql' && pool) {
+      const existing = await db.findOrderByCode(code);
+      if (!existing) return null;
+      if (existing.status === nextStatus) return existing;
+      // Never downgrade a delivered order back to paid/awaiting_payment
+      if (existing.status === 'delivered' && nextStatus !== 'delivered') {
+        return existing;
+      }
+      // Never downgrade a paid order back to awaiting_payment
+      if (existing.status === 'paid' && nextStatus === 'awaiting_payment') {
+        return existing;
+      }
+      await pool.execute('UPDATE orders SET status = ? WHERE code = ?', [
+        nextStatus,
+        code,
+      ]);
+      return { ...existing, status: nextStatus };
+    }
+
+    const store = readJsonStore();
+    const order = store.orders.find((o) => o.code === code);
+    if (!order) return null;
+    const currentStatus = order.status || 'awaiting_payment';
+    if (currentStatus === nextStatus) {
+      return { ...order, status: currentStatus };
+    }
+    if (currentStatus === 'delivered' && nextStatus !== 'delivered') {
+      return { ...order, status: currentStatus };
+    }
+    if (currentStatus === 'paid' && nextStatus === 'awaiting_payment') {
+      return { ...order, status: currentStatus };
+    }
+    order.status = nextStatus;
+    writeJsonStore(store);
+    return { ...order, status: order.status };
+  },
+
   // ---------------- Reviews ----------------
   async listReviews(productFilter = '') {
     if (mode === 'mysql' && pool) {
