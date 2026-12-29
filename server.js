@@ -771,51 +771,158 @@ async function refreshMelhorEnvioSession(session) {
   }
 }
 
+const ALLOWED_MELHOR_ENVIO_PROD_HOSTS = new Set([
+  'melhorenvio.com.br',
+  'www.melhorenvio.com.br',
+]);
+
+function isAllowedMelhorEnvioRedirect(targetUrl, sandbox) {
+  try {
+    const parsed = new URL(targetUrl);
+    if (parsed.protocol !== 'https:') return false;
+    const host = parsed.hostname.toLowerCase();
+    if (sandbox) return host === 'sandbox.melhorenvio.com.br';
+    return ALLOWED_MELHOR_ENVIO_PROD_HOSTS.has(host);
+  } catch {
+    return false;
+  }
+}
+
+function isQuoteLikeObject(item) {
+  if (!item || typeof item !== 'object' || Array.isArray(item)) return false;
+  return (
+    'id' in item ||
+    'name' in item ||
+    'company' in item ||
+    'price' in item ||
+    'custom_price' in item ||
+    'delivery_time' in item ||
+    'error' in item
+  );
+}
+
+function extractMelhorEnvioQuotesList(data) {
+  if (Array.isArray(data)) {
+    return data.filter((item) => item && typeof item === 'object');
+  }
+  if (!data || typeof data !== 'object') return null;
+
+  for (const key of ['data', 'services', 'quotes', 'results']) {
+    if (Array.isArray(data[key])) {
+      return data[key].filter((item) => item && typeof item === 'object');
+    }
+  }
+
+  // Single carrier object response
+  if (Number.isFinite(Number(data.id)) && typeof data.name === 'string') {
+    return [data];
+  }
+
+  // PHP/Laravel numeric-keyed object (e.g., { "0": {...}, "2": {...} })
+  const keys = Object.keys(data);
+  if (keys.length > 0 && keys.every((k) => /^\d+$/.test(k))) {
+    const values = keys.map((k) => data[k]).filter(isQuoteLikeObject);
+    if (values.length > 0) return values;
+  }
+
+  return null;
+}
+
 async function callMelhorEnvioApi(session, apiPath, method = 'POST', body, _retried = false) {
   const sandbox = isMelhorEnvioSandbox();
   const baseUrl = getMelhorEnvioBaseUrl();
+  const requestedUrl = `${baseUrl}${apiPath}`;
   if (!session?.accessToken || !String(session.accessToken).trim()) {
     console.error(
-      `[MELHOR_ENVIO_API_ERROR] ${method} ${baseUrl}${apiPath} abortado: access_token vazio.`
+      `[MELHOR_ENVIO_API_ERROR] ${method} ${requestedUrl} abortado: access_token vazio.`
     );
     return {
       ok: false,
       status: 401,
       data: { message: 'Token de acesso do Melhor Envio ausente. Reconecte a conta no Painel Admin.' },
+      contentType: '',
+      finalUrl: requestedUrl,
+      redirected: false,
+      rawPreview: '',
     };
   }
   if (Boolean(session.sandbox) !== sandbox) {
     console.error(
-      `[MELHOR_ENVIO_API_ERROR] ${method} ${baseUrl}${apiPath} abortado: token do ambiente errado (tokenSandbox=${Boolean(session.sandbox)}, envSandbox=${sandbox}).`
+      `[MELHOR_ENVIO_API_ERROR] ${method} ${requestedUrl} abortado: token do ambiente errado (tokenSandbox=${Boolean(session.sandbox)}, envSandbox=${sandbox}).`
     );
     return {
       ok: false,
       status: 401,
       data: { message: 'A conexão salva pertence a outro ambiente (Sandbox vs Produção). Reconecte a conta no Painel Admin.' },
+      contentType: '',
+      finalUrl: requestedUrl,
+      redirected: false,
+      rawPreview: '',
     };
   }
 
-  const resp = await fetch(`${baseUrl}${apiPath}`, {
-    method,
-    headers: {
-      Accept: 'application/json',
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${String(session.accessToken).trim()}`,
-      'User-Agent': getMelhorEnvioUserAgent(),
-    },
-    body: body !== undefined ? JSON.stringify(body) : undefined,
-    signal: AbortSignal.timeout(15_000),
-  });
+  const headers = {
+    Accept: 'application/json',
+    'Content-Type': 'application/json',
+    Authorization: `Bearer ${String(session.accessToken).trim()}`,
+    'User-Agent': getMelhorEnvioUserAgent(),
+  };
+  const serializedBody = body !== undefined ? JSON.stringify(body) : undefined;
+
+  let currentUrl = requestedUrl;
+  let resp = null;
+  let redirected = false;
+  for (let hop = 0; hop <= 2; hop += 1) {
+    resp = await fetch(currentUrl, {
+      method,
+      headers,
+      body: serializedBody,
+      redirect: 'manual',
+      signal: AbortSignal.timeout(15_000),
+    });
+
+    if (
+      resp.status >= 300 &&
+      resp.status < 400 &&
+      resp.headers.get('location') &&
+      hop < 2
+    ) {
+      const nextUrl = new URL(resp.headers.get('location'), currentUrl).toString();
+      if (!isAllowedMelhorEnvioRedirect(nextUrl, sandbox)) {
+        const safeLoc = nextUrl.slice(0, 180);
+        console.error(
+          `[MELHOR_ENVIO_API_ERROR] ${method} ${requestedUrl} -> HTTP ${resp.status} redirect bloqueado para destino não permitido | env=${sandbox ? 'sandbox' : 'production'} | tokenSandbox=${Boolean(session.sandbox)} | location=${safeLoc}`
+        );
+        return {
+          ok: false,
+          status: 502,
+          data: { message: 'A API do Melhor Envio redirecionou a requisição para um endereço inesperado.' },
+          contentType: resp.headers.get('content-type') || '',
+          finalUrl: nextUrl,
+          redirected: true,
+          rawPreview: `redirect=${safeLoc}`,
+        };
+      }
+      redirected = true;
+      currentUrl = nextUrl;
+      continue;
+    }
+    break;
+  }
+
   if (resp.status === 401 && !_retried && session.refreshToken) {
     console.error(
-      `[MELHOR_ENVIO_API_401] ${method} ${baseUrl}${apiPath} retornou HTTP 401 — tentando renovar token via refresh_token.`
+      `[MELHOR_ENVIO_API_401] ${method} ${currentUrl} retornou HTTP 401 — tentando renovar token via refresh_token.`
     );
     const refreshed = await refreshMelhorEnvioSession(session);
     if (refreshed) {
       return callMelhorEnvioApi(refreshed, apiPath, method, body, true);
     }
   }
+
+  const contentType = resp.headers.get('content-type') || '';
   const rawText = await resp.text().catch(() => '');
+  const rawPreview = formatSafeMelhorEnvioLogDetail(null, rawText);
   let data = null;
   if (rawText) {
     try {
@@ -826,10 +933,18 @@ async function callMelhorEnvioApi(session, apiPath, method = 'POST', body, _retr
   }
   if (!resp.ok) {
     console.error(
-      `[MELHOR_ENVIO_API_ERROR] ${method} ${baseUrl}${apiPath} -> HTTP ${resp.status} | sandbox=${sandbox} | ${formatSafeMelhorEnvioLogDetail(data, rawText)}`
+      `[MELHOR_ENVIO_API_ERROR] ${method} ${requestedUrl} -> HTTP ${resp.status} | env=${sandbox ? 'sandbox' : 'production'} | tokenSandbox=${Boolean(session.sandbox)} | redirected=${redirected} | finalUrl=${currentUrl} | contentType=${contentType || 'n/a'} | ${formatSafeMelhorEnvioLogDetail(data, rawText)}`
     );
   }
-  return { ok: resp.ok, status: resp.status, data };
+  return {
+    ok: resp.ok,
+    status: resp.status,
+    data,
+    contentType,
+    finalUrl: currentUrl,
+    redirected,
+    rawPreview,
+  };
 }
 
 function parseCookies(cookieHeader) {
@@ -4805,14 +4920,24 @@ async function startServer() {
         }
       );
 
-      if (!result.ok || !Array.isArray(result.data)) {
+      const rawQuotes = result.ok ? extractMelhorEnvioQuotesList(result.data) : null;
+      if (!result.ok || !rawQuotes) {
         const apiMessage = extractMelhorEnvioError(
           result.data,
           'Não foi possível calcular o frete no Melhor Envio.'
         );
-        if (result.ok && !Array.isArray(result.data)) {
+        if (result.ok && !rawQuotes) {
+          const dataType = Array.isArray(result.data)
+            ? 'array'
+            : result.data === null
+            ? 'null'
+            : typeof result.data;
+          const objectKeys =
+            result.data && typeof result.data === 'object' && !Array.isArray(result.data)
+              ? Object.keys(result.data).slice(0, 12).join(',')
+              : '';
           console.error(
-            `[MELHOR_ENVIO_API_ERROR] POST ${getMelhorEnvioBaseUrl()}/api/v2/me/shipment/calculate -> HTTP ${result.status} | resposta inesperada (não é array)`
+            `[MELHOR_ENVIO_API_ERROR] POST ${getMelhorEnvioBaseUrl()}/api/v2/me/shipment/calculate -> HTTP ${result.status} | resposta inesperada (não é array) | env=${isMelhorEnvioSandbox() ? 'sandbox' : 'production'} | tokenSandbox=${Boolean(session.sandbox)} | redirected=${Boolean(result.redirected)} | finalUrl=${result.finalUrl || 'n/a'} | contentType=${result.contentType || 'n/a'} | dataType=${dataType} | keys=${objectKeys || 'none'} | bodyPreview=${result.rawPreview || 'empty'}`
           );
         }
         res.status(result.status >= 400 && result.status < 500 ? result.status : 500).json({
@@ -4824,7 +4949,7 @@ async function startServer() {
         return;
       }
 
-      const quotes = result.data.map((q) => ({
+      const quotes = rawQuotes.map((q) => ({
         id: Number(q?.id),
         name: sanitizeText(q?.name, 60),
         company: sanitizeText(q?.company?.name, 60),
