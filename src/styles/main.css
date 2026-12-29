@@ -5458,6 +5458,231 @@ a {
   }
 }
 
+/* =========================================================
+   Meus pedidos (consulta sem login) + Admin Pedidos/Rastreio
+   ========================================================= */
+.my-orders-modal {
+  max-width: 540px;
+}
+
+.my-order-result {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.my-order-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.order-progress-track {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 6px;
+  padding: 12px 10px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+}
+
+.order-progress-step {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  text-align: center;
+  color: var(--text-secondary);
+}
+
+.order-progress-dot {
+  width: 12px;
+  height: 12px;
+  border-radius: 999px;
+  border: 2px solid var(--border-strong);
+  background: var(--bg);
+}
+
+.order-progress-step.is-done .order-progress-dot {
+  border-color: var(--text-primary);
+  background: var(--text-primary);
+}
+
+.order-progress-step.is-current .order-progress-dot {
+  box-shadow: 0 0 0 3px rgba(17, 17, 17, 0.14);
+}
+
+.order-progress-label {
+  font-size: 11px;
+  line-height: 1.2;
+  font-weight: 500;
+}
+
+.order-progress-step.is-done .order-progress-label {
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.order-pix-box,
+.order-tracking-box {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px;
+  border-radius: 12px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+}
+
+.order-pix-title {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.order-pix-qr-wrap {
+  display: flex;
+  justify-content: center;
+  padding: 10px;
+  border-radius: 10px;
+  background: #ffffff;
+  border: 1px solid var(--border);
+}
+
+.order-pix-qr {
+  display: block;
+  width: 180px;
+  height: 180px;
+  max-width: 100%;
+}
+
+.order-pix-copy-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 8px;
+  align-items: center;
+}
+
+.order-items-summary {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+}
+
+.order-items-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.order-item-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 14px;
+}
+
+.order-totals-block {
+  border-top: 1px solid var(--border);
+  padding-top: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.order-total-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 13.5px;
+  color: var(--text-secondary);
+}
+
+.order-total-row.is-final {
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--text-primary);
+  margin-top: 2px;
+}
+
+.my-order-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.order-cancel-trigger {
+  color: #b91c1c;
+  border-color: rgba(185, 28, 28, 0.35);
+}
+
+.my-order-whatsapp-note {
+  margin-top: 16px;
+  padding-top: 14px;
+  border-top: 1px solid var(--border);
+  font-size: 13px;
+  color: var(--text-secondary);
+  text-align: center;
+  line-height: 1.5;
+}
+
+.my-order-whatsapp-link {
+  color: var(--text-primary);
+  font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.admin-order-edit-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.admin-order-controls {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+
+@media (max-width: 720px) {
+  .admin-order-controls {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 560px) {
+  .header-my-orders-btn {
+    display: none;
+  }
+
+  .order-progress-track {
+    gap: 2px;
+    padding: 10px 6px;
+  }
+
+  .order-progress-label {
+    font-size: 10px;
+  }
+
+  .order-pix-copy-row {
+    grid-template-columns: 1fr;
+  }
+}
+
+
 @media (prefers-reduced-motion: reduce) {
   html {
     scroll-behavior: auto;

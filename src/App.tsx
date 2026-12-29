@@ -11,6 +11,7 @@ import ReviewsSection from './components/ReviewsSection';
 import ReviewModal from './components/ReviewModal';
 import BagDrawer, { type BagItem } from './components/BagDrawer';
 import CancelOrderModal from './components/CancelOrderModal';
+import MyOrdersModal from './components/MyOrdersModal';
 import { VoiceAssistantModal, VoiceHeroButton } from './components/VoiceAssistant';
 import type {
   AuthRole,
@@ -358,6 +359,7 @@ export default function App() {
   const [accountOpen, setAccountOpen] = useState<boolean>(false);
   const [adminOpen, setAdminOpen] = useState<boolean>(false);
   const [cancelOrderOpen, setCancelOrderOpen] = useState<boolean>(false);
+  const [myOrdersOpen, setMyOrdersOpen] = useState<boolean>(false);
   const [authToken, setAuthToken] = useState<string>('');
   const [authRole, setAuthRole] = useState<AuthRole>(null);
   const [currentUser, setCurrentUser] = useState<CustomerUser | null>(null);
@@ -1154,6 +1156,15 @@ export default function App() {
                   ? currentUser.fullName.split(/\s+/)[0]
                   : 'Entrar'}
               </span>
+            </button>
+
+            <button
+              type="button"
+              className="header-orders-btn header-my-orders-btn"
+              onClick={() => setMyOrdersOpen(true)}
+              aria-label="Consultar meus pedidos"
+            >
+              <span>Meus pedidos</span>
             </button>
 
             <button
@@ -2491,6 +2502,13 @@ export default function App() {
             <button
               type="button"
               className="footer-config-btn"
+              onClick={() => setMyOrdersOpen(true)}
+            >
+              Meus pedidos
+            </button>
+            <button
+              type="button"
+              className="footer-config-btn"
               onClick={() => setCancelOrderOpen(true)}
             >
               Cancelar pedido
@@ -2644,6 +2662,17 @@ export default function App() {
         whatsappUrl={generalWhatsappUrl}
         displayWhatsApp={displayWhatsApp}
         onClose={() => setCancelOrderOpen(false)}
+      />
+
+      <MyOrdersModal
+        open={myOrdersOpen}
+        whatsappUrl={generalWhatsappUrl}
+        displayWhatsApp={displayWhatsApp}
+        onClose={() => setMyOrdersOpen(false)}
+        onRequestCancel={() => {
+          setMyOrdersOpen(false);
+          setCancelOrderOpen(true);
+        }}
       />
     </>
   );

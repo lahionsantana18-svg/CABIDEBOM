@@ -9,6 +9,7 @@ import AdminReviewsTab from './AdminReviewsTab';
 import AdminSummaryTab from './AdminSummaryTab';
 import AdminFlashSaleTab from './AdminFlashSaleTab';
 import AdminCancellationsTab from './AdminCancellationsTab';
+import AdminOrdersTab from './AdminOrdersTab';
 import type { AdminReviewsCounts } from '../types/reviews';
 import type {
   CapybPromoConfig,
@@ -84,7 +85,7 @@ export default function AdminPanelModal({
   const [generatedResetCode, setGeneratedResetCode] = useState('');
   const [copiedReset, setCopiedReset] = useState(false);
   const [activeTab, setActiveTab] = useState<
-    'summary' | 'flashsale' | 'customers' | 'melhorenvio' | 'reviews' | 'cancellations'
+    'summary' | 'orders' | 'flashsale' | 'customers' | 'melhorenvio' | 'reviews' | 'cancellations'
   >('summary');
   const [pendingReviewsCount, setPendingReviewsCount] = useState(0);
   const [pendingCancelCount, setPendingCancelCount] = useState(0);
@@ -634,6 +635,15 @@ export default function AdminPanelModal({
                 <button
                   type="button"
                   role="tab"
+                  aria-selected={activeTab === 'orders'}
+                  className={`admin-tab${activeTab === 'orders' ? ' is-active' : ''}`}
+                  onClick={() => setActiveTab('orders')}
+                >
+                  Pedidos
+                </button>
+                <button
+                  type="button"
+                  role="tab"
                   aria-selected={activeTab === 'flashsale'}
                   className={`admin-tab${activeTab === 'flashsale' ? ' is-active' : ''}`}
                   onClick={() => setActiveTab('flashsale')}
@@ -687,6 +697,8 @@ export default function AdminPanelModal({
 
               {activeTab === 'summary' ? (
                 <AdminSummaryTab authHeaders={authHeaders} />
+              ) : activeTab === 'orders' ? (
+                <AdminOrdersTab authHeaders={authHeaders} />
               ) : activeTab === 'flashsale' ? (
                 <AdminFlashSaleTab
                   authHeaders={authHeaders}

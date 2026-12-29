@@ -4173,6 +4173,510 @@ async function startServer() {
     }
   });
 
+  // Self-service order tracking ("Meus pedidos" — no login required: order code + purchase email or phone)
+  const ORDER_FULFILLMENT_KEY = 'order_fulfillment_v1';
+  const orderLookupRateLimiter = createRateLimiter({ windowMs: 10 * 60_000, max: 15 });
+  const UNIFIED_ORDER_STATUS_LABELS = {
+    awaiting_payment: 'Aguardando pagamento',
+    paid: 'Pago',
+    preparing: 'Em separação',
+    shipped: 'Enviado',
+    delivered: 'Entregue',
+    cancelled: 'Cancelado',
+  };
+  const VALID_ADMIN_ORDER_STAGES = new Set([
+    'awaiting_payment',
+    'paid',
+    'preparing',
+    'shipped',
+    'delivered',
+    'cancelled',
+  ]);
+
+  function sanitizeTrackingUrl(raw) {
+    const trimmed = String(raw ?? '').trim().slice(0, 500);
+    if (!trimmed) return null;
+    try {
+      const parsed = new URL(trimmed);
+      if (parsed.protocol !== 'https:') return null;
+      return parsed.toString();
+    } catch {
+      return null;
+    }
+  }
+
+  function sanitizeTrackingCode(raw) {
+    const cleaned = String(raw ?? '')
+      .trim()
+      .replace(/[^A-Za-z0-9\-_.\/ ]/g, '')
+      .slice(0, 80);
+    return cleaned || null;
+  }
+
+  function resolveUnifiedOrderStatus(order, { cancellation, shippedInfo, fulfillment }) {
+    const dbStatus = String(order?.status || 'awaiting_payment');
+    const stage = String(fulfillment?.stage || '');
+    if (
+      dbStatus === 'cancelled' ||
+      cancellation?.status === 'cancelled' ||
+      cancellation?.status === 'resolved'
+    ) {
+      return 'cancelled';
+    }
+    if (
+      dbStatus === 'delivered' ||
+      order?.deliveryStatus === 'received' ||
+      stage === 'delivered'
+    ) {
+      return 'delivered';
+    }
+    if (shippedInfo?.shipped || stage === 'shipped') {
+      return 'shipped';
+    }
+    if (stage === 'preparing') {
+      return 'preparing';
+    }
+    if (dbStatus === 'paid' || stage === 'paid') {
+      return 'paid';
+    }
+    return 'awaiting_payment';
+  }
+
+  function extractOrderTracking(orderCode, fulfillment, shipmentsList) {
+    const manualCode = sanitizeTrackingCode(fulfillment?.trackingCode);
+    const manualUrl = sanitizeTrackingUrl(fulfillment?.trackingUrl);
+
+    let meCode = null;
+    let meUrl = null;
+    if (Array.isArray(shipmentsList)) {
+      const match = shipmentsList.find(
+        (sh) =>
+          sh?.orderCode === orderCode &&
+          SHIPPED_LABEL_STATUSES.has(String(sh?.status || '').toLowerCase())
+      );
+      if (match) {
+        meCode = sanitizeTrackingCode(
+          match.tracking || match.trackingCode || match.self_tracking || ''
+        );
+        meUrl = sanitizeTrackingUrl(
+          match.trackingUrl || match.tracking_url || ''
+        );
+      }
+    }
+
+    const code = manualCode || meCode || null;
+    const url = manualUrl || meUrl || null;
+    if (!code && !url) return null;
+    return { code, url };
+  }
+
+  app.post('/api/orders/lookup', orderLookupRateLimiter, async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    if (!isAllowedMutationOrigin(req, allowedOrigins)) {
+      res.status(403).json({ error: 'Origem não autorizada.' });
+      return;
+    }
+
+    const code = normalizeOrderCode(req.body?.orderCode);
+    const rawContact = String(req.body?.contact ?? '').trim().slice(0, 160);
+    const genericMismatchError =
+      'Não encontramos um pedido com esse número e esse e-mail ou telefone. Confira os dados da compra e tente novamente.';
+
+    if (!code || !rawContact) {
+      res.status(403).json({ error: genericMismatchError });
+      return;
+    }
+
+    try {
+      let order = await db.findOrderByCode(code);
+      if (!order) {
+        res.status(403).json({ error: genericMismatchError });
+        return;
+      }
+
+      const savedRecipient = await db.getOrderShippingDetails(code);
+      const customer = order.customerId
+        ? await db.findCustomerById(order.customerId)
+        : null;
+      const { matched } = verifyOrderContactMatch(
+        rawContact,
+        savedRecipient,
+        customer
+      );
+      if (!matched) {
+        res.status(403).json({ error: genericMismatchError });
+        return;
+      }
+
+      const [cancellationsMap, shippedFlagsMap, fulfillmentMap, shipmentsRaw, coraMap] =
+        await Promise.all([
+          loadJsonObjectSetting(ORDER_CANCELLATIONS_KEY),
+          loadJsonObjectSetting(ORDER_SHIPPED_FLAGS_KEY),
+          loadJsonObjectSetting(ORDER_FULFILLMENT_KEY),
+          loadJsonObjectSetting('melhorenvio_shipments'),
+          loadCoraPaymentsMap(),
+        ]);
+
+      let coraRec = coraMap[code] || null;
+      const coraStatus = getCoraPublicStatus();
+      // Read-only status sync with Cora while awaiting payment (never creates a new charge)
+      if (
+        coraStatus.configured &&
+        coraRec?.coraInvoiceId &&
+        (order.status || 'awaiting_payment') === 'awaiting_payment'
+      ) {
+        const lastMs = coraRec.lastCheckedAt
+          ? new Date(coraRec.lastCheckedAt).getTime()
+          : 0;
+        if (!Number.isFinite(lastMs) || Date.now() - lastMs >= CORA_POLL_SYNC_COOLDOWN_MS) {
+          try {
+            const syncRes = await verifyAndSyncCoraOrder(code);
+            if (syncRes.order) order = syncRes.order;
+            if (syncRes.payment) coraRec = syncRes.payment;
+          } catch (err) {
+            console.error('Order lookup Cora sync failed:', err?.code || err?.message || err);
+          }
+        }
+      }
+
+      const shipmentsList = Array.isArray(shipmentsRaw?.items)
+        ? shipmentsRaw.items
+        : [];
+      const cancellation = cancellationsMap[code] || null;
+      const fulfillment = fulfillmentMap[code] || null;
+      const shippedInfo = computeOrderShippedState(
+        order,
+        shippedFlagsMap,
+        shipmentsList
+      );
+      const unifiedStatus = resolveUnifiedOrderStatus(order, {
+        cancellation,
+        shippedInfo,
+        fulfillment,
+      });
+
+      const safeItems = Array.isArray(order.items)
+        ? order.items.slice(0, 30).map((it) => {
+            const qty = Math.max(1, Number(it?.qty || 1));
+            const price = Number(it?.price || 0);
+            return {
+              productName: sanitizeText(it?.productName || it?.name || 'Produto', 80),
+              label: sanitizeText(it?.label || '', 60),
+              units: Number(it?.units || 0) || null,
+              qty,
+              unitPrice: Number.isFinite(price) ? Number(price.toFixed(2)) : 0,
+              lineTotal: Number.isFinite(price) ? Number((price * qty).toFixed(2)) : 0,
+            };
+          })
+        : [];
+
+      const itemsSubtotal = Number(
+        safeItems.reduce((sum, it) => sum + it.lineTotal, 0).toFixed(2)
+      );
+      const coraTotal =
+        Number.isFinite(Number(coraRec?.amountCents)) && Number(coraRec.amountCents) > 0
+          ? Number((Number(coraRec.amountCents) / 100).toFixed(2))
+          : null;
+      const dbTotal = Number(order.total || 0);
+      const total = coraTotal && coraTotal >= dbTotal ? coraTotal : Number((dbTotal || itemsSubtotal).toFixed(2));
+      const shippingAmount =
+        itemsSubtotal > 0 && total > itemsSubtotal + 0.009
+          ? Number((total - itemsSubtotal).toFixed(2))
+          : null;
+
+      const isShippedOrLater =
+        shippedInfo.shipped ||
+        unifiedStatus === 'shipped' ||
+        unifiedStatus === 'delivered';
+      const canCancel =
+        !isShippedOrLater &&
+        unifiedStatus !== 'cancelled' &&
+        cancellation?.status !== 'refund_pending';
+
+      const tracking = isShippedOrLater
+        ? extractOrderTracking(code, fulfillment, shipmentsList)
+        : null;
+
+      const showPendingPayment =
+        unifiedStatus === 'awaiting_payment' &&
+        cancellation?.status !== 'refund_pending' &&
+        coraRec &&
+        (coraRec.emv || coraRec.bankSlip);
+
+      const pix = showPendingPayment
+        ? {
+            paymentMethod: coraRec.paymentMethod || 'PIX',
+            emv: coraRec.emv || null,
+            bankSlip: coraRec.bankSlip || null,
+            dueDate: coraRec.dueDate || null,
+          }
+        : null;
+
+      // Return strictly non-sensitive order fields (no CPF, no full address, no email, no phone, no internal IDs)
+      res.json({
+        order: {
+          orderCode: order.code,
+          createdAt: order.createdAt || null,
+          firstName: sanitizeText(order.firstName || 'Cliente', 30),
+          city: sanitizeText(order.city || '', 60),
+          status: unifiedStatus,
+          statusLabel:
+            UNIFIED_ORDER_STATUS_LABELS[unifiedStatus] || 'Aguardando pagamento',
+          items: safeItems,
+          itemsSubtotal,
+          shippingAmount,
+          total,
+          canCancel,
+          cancellationStatus: cancellation?.status || null,
+          tracking,
+          pix,
+          shippedAt: shippedInfo.shippedAt || fulfillment?.shippedAt || null,
+          whatsappUrl: buildStoreWhatsAppSupportUrl(order.code),
+        },
+      });
+    } catch (err) {
+      console.error('Order lookup error:', err?.message || err);
+      res.status(500).json({ error: 'Não foi possível consultar o pedido agora.' });
+    }
+  });
+
+  app.get('/api/admin/orders-tracking', requireAdmin, async (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    try {
+      const [
+        allOrders,
+        cancellationsMap,
+        shippedFlagsMap,
+        fulfillmentMap,
+        shipmentsRaw,
+        coraMap,
+      ] = await Promise.all([
+        db.listAllOrders(),
+        loadJsonObjectSetting(ORDER_CANCELLATIONS_KEY),
+        loadJsonObjectSetting(ORDER_SHIPPED_FLAGS_KEY),
+        loadJsonObjectSetting(ORDER_FULFILLMENT_KEY),
+        loadJsonObjectSetting('melhorenvio_shipments'),
+        loadCoraPaymentsMap(),
+      ]);
+      const shipmentsList = Array.isArray(shipmentsRaw?.items)
+        ? shipmentsRaw.items
+        : [];
+      const orders = allOrders.slice(0, 150).map((ord) => {
+        const cancellation = cancellationsMap[ord.code] || null;
+        const fulfillment = fulfillmentMap[ord.code] || null;
+        const shippedInfo = computeOrderShippedState(
+          ord,
+          shippedFlagsMap,
+          shipmentsList
+        );
+        const coraRec = coraMap[ord.code] || null;
+        const status = resolveUnifiedOrderStatus(ord, {
+          cancellation,
+          shippedInfo,
+          fulfillment,
+        });
+        const tracking = extractOrderTracking(ord.code, fulfillment, shipmentsList);
+        const coraTotal =
+          Number.isFinite(Number(coraRec?.amountCents)) &&
+          Number(coraRec.amountCents) > 0
+            ? Number((Number(coraRec.amountCents) / 100).toFixed(2))
+            : null;
+        const dbTotal = Number(ord.total || 0);
+        return {
+          orderCode: ord.code,
+          firstName: ord.firstName,
+          city: ord.city,
+          total: coraTotal && coraTotal >= dbTotal ? coraTotal : dbTotal,
+          status,
+          statusLabel:
+            UNIFIED_ORDER_STATUS_LABELS[status] || 'Aguardando pagamento',
+          dbStatus: ord.status || 'awaiting_payment',
+          shippedByLabel: shippedInfo.shippedByLabel,
+          paymentMethod: coraRec?.paymentMethod || null,
+          createdAt: ord.createdAt,
+          trackingCode: tracking?.code || '',
+          trackingUrl: tracking?.url || '',
+          needsManualRefund: Boolean(cancellation?.needsManualRefund),
+          cancellationStatus: cancellation?.status || null,
+          itemCount: Array.isArray(ord.items)
+            ? ord.items.reduce((sum, it) => sum + Number(it?.qty || 1), 0)
+            : 0,
+        };
+      });
+      res.json({ orders });
+    } catch (err) {
+      console.error('Admin orders tracking list error:', err?.message || err);
+      res.status(500).json({ error: 'Não foi possível carregar os pedidos.' });
+    }
+  });
+
+  app.post(
+    '/api/admin/orders/:code/fulfillment',
+    requireAdmin,
+    writeRateLimiter,
+    async (req, res) => {
+      res.setHeader('Cache-Control', 'no-store');
+      const code = normalizeOrderCode(req.params.code);
+      if (!code) {
+        res.status(400).json({ error: 'Código de pedido inválido.' });
+        return;
+      }
+
+      const rawStage = String(req.body?.status ?? '').trim();
+      if (!VALID_ADMIN_ORDER_STAGES.has(rawStage)) {
+        res.status(400).json({ error: 'Status de pedido inválido.' });
+        return;
+      }
+
+      const rawTrackingUrl = String(req.body?.trackingUrl ?? '').trim();
+      let cleanTrackingUrl = null;
+      if (rawTrackingUrl) {
+        cleanTrackingUrl = sanitizeTrackingUrl(rawTrackingUrl);
+        if (!cleanTrackingUrl) {
+          res.status(400).json({
+            error: 'O link de rastreio precisa começar com https://',
+          });
+          return;
+        }
+      }
+      const cleanTrackingCode = sanitizeTrackingCode(req.body?.trackingCode);
+
+      try {
+        const order = await db.findOrderByCode(code);
+        if (!order) {
+          res.status(404).json({ error: 'Pedido não encontrado.' });
+          return;
+        }
+
+        const [fulfillmentMap, shippedFlagsMap, cancellationsMap] =
+          await Promise.all([
+            loadJsonObjectSetting(ORDER_FULFILLMENT_KEY),
+            loadJsonObjectSetting(ORDER_SHIPPED_FLAGS_KEY),
+            loadJsonObjectSetting(ORDER_CANCELLATIONS_KEY),
+          ]);
+
+        const nowIso = new Date().toISOString();
+        const prevFulfillment = fulfillmentMap[code] || {};
+
+        if (rawStage === 'cancelled') {
+          await db.updateOrderStatus(code, 'cancelled');
+          delete shippedFlagsMap[code];
+          fulfillmentMap[code] = {
+            ...prevFulfillment,
+            stage: 'cancelled',
+            trackingCode: cleanTrackingCode,
+            trackingUrl: cleanTrackingUrl,
+            updatedAt: nowIso,
+          };
+          if (cancellationsMap[code]) {
+            cancellationsMap[code] = {
+              ...cancellationsMap[code],
+              status: 'resolved',
+              resolvedAt: nowIso,
+              needsManualRefund: false,
+              needsAdminAttention: false,
+            };
+            await db.setStoreSetting(ORDER_CANCELLATIONS_KEY, cancellationsMap);
+          }
+        } else if (rawStage === 'delivered') {
+          await db.updateOrderStatus(code, 'delivered');
+          shippedFlagsMap[code] = {
+            shipped: true,
+            shippedAt: shippedFlagsMap[code]?.shippedAt || nowIso,
+          };
+          fulfillmentMap[code] = {
+            ...prevFulfillment,
+            stage: 'delivered',
+            shippedAt: prevFulfillment.shippedAt || nowIso,
+            trackingCode: cleanTrackingCode,
+            trackingUrl: cleanTrackingUrl,
+            updatedAt: nowIso,
+          };
+        } else if (rawStage === 'shipped') {
+          shippedFlagsMap[code] = {
+            shipped: true,
+            shippedAt: shippedFlagsMap[code]?.shippedAt || nowIso,
+          };
+          fulfillmentMap[code] = {
+            ...prevFulfillment,
+            stage: 'shipped',
+            shippedAt: prevFulfillment.shippedAt || nowIso,
+            trackingCode: cleanTrackingCode,
+            trackingUrl: cleanTrackingUrl,
+            updatedAt: nowIso,
+          };
+        } else if (rawStage === 'preparing') {
+          delete shippedFlagsMap[code];
+          fulfillmentMap[code] = {
+            ...prevFulfillment,
+            stage: 'preparing',
+            trackingCode: cleanTrackingCode,
+            trackingUrl: cleanTrackingUrl,
+            updatedAt: nowIso,
+          };
+        } else if (rawStage === 'paid') {
+          if (order.status !== 'delivered' && order.status !== 'cancelled') {
+            await db.updateOrderStatus(code, 'paid');
+          }
+          delete shippedFlagsMap[code];
+          fulfillmentMap[code] = {
+            ...prevFulfillment,
+            stage: 'paid',
+            trackingCode: cleanTrackingCode,
+            trackingUrl: cleanTrackingUrl,
+            updatedAt: nowIso,
+          };
+        } else {
+          // awaiting_payment (does not downgrade paid/delivered in DB)
+          delete shippedFlagsMap[code];
+          fulfillmentMap[code] = {
+            ...prevFulfillment,
+            stage: 'awaiting_payment',
+            trackingCode: null,
+            trackingUrl: null,
+            updatedAt: nowIso,
+          };
+        }
+
+        await Promise.all([
+          db.setStoreSetting(ORDER_FULFILLMENT_KEY, fulfillmentMap),
+          db.setStoreSetting(ORDER_SHIPPED_FLAGS_KEY, shippedFlagsMap),
+        ]);
+
+        const updatedOrder = await db.findOrderByCode(code);
+        const shipmentsRaw = await loadJsonObjectSetting('melhorenvio_shipments');
+        const shipmentsList = Array.isArray(shipmentsRaw?.items)
+          ? shipmentsRaw.items
+          : [];
+        const finalShipped = computeOrderShippedState(
+          updatedOrder,
+          shippedFlagsMap,
+          shipmentsList
+        );
+        const finalStatus = resolveUnifiedOrderStatus(updatedOrder, {
+          cancellation: cancellationsMap[code] || null,
+          shippedInfo: finalShipped,
+          fulfillment: fulfillmentMap[code] || null,
+        });
+
+        auditAdminAction('order_fulfillment_update', req, `order=${code}&status=${finalStatus}`);
+        res.json({
+          ok: true,
+          orderCode: code,
+          status: finalStatus,
+          statusLabel:
+            UNIFIED_ORDER_STATUS_LABELS[finalStatus] || 'Aguardando pagamento',
+          trackingCode: fulfillmentMap[code]?.trackingCode || '',
+          trackingUrl: fulfillmentMap[code]?.trackingUrl || '',
+        });
+      } catch (err) {
+        console.error('Admin update fulfillment error:', err?.message || err);
+        res.status(500).json({ error: 'Não foi possível atualizar o pedido.' });
+      }
+    }
+  );
+
+
 
   // Official Banco Cora Webhook receiver (Integração Direta)
   // SECURITY: Never trust webhook headers alone — always verify invoice status via mTLS GET /v2/invoices/{id}
