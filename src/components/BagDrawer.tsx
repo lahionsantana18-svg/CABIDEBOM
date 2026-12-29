@@ -5,18 +5,16 @@ import {
   type CustomerAddress,
   type CustomerUser,
 } from '../types/auth';
-import {
-  isValidPaymentUrl,
-  type StorePaymentConfig,
-} from '../config/store';
+import { type StorePaymentConfig } from '../config/store';
 
 export interface BagItem {
-  productId: 'veludo' | 'madeira';
+  productId: 'veludo' | 'madeira' | 'capyb';
   productName: string;
   kitId: string;
   label: string;
   units: number;
   qty: number;
+  maxQty?: number;
   image: string;
   unitPrice: number;
   normalPrice?: number;
@@ -39,18 +37,43 @@ interface BagDrawerProps {
   userAddresses: CustomerAddress[];
   authToken: string;
   onClose: () => void;
-  onUpdateQty: (productId: 'veludo' | 'madeira', kitId: string, delta: number) => void;
-  onRemoveItem: (productId: 'veludo' | 'madeira', kitId: string) => void;
+  onUpdateQty: (productId: 'veludo' | 'madeira' | 'capyb', kitId: string, delta: number) => void;
+  onRemoveItem: (productId: 'veludo' | 'madeira' | 'capyb', kitId: string) => void;
   onClearBag: () => void;
   onOrderCreated?: (orderCode: string) => void;
 }
 
 type DrawerStep = 'bag' | 'checkout' | 'confirmed';
+type CoraPaymentMethod = 'PIX' | 'BANK_SLIP';
+
+interface CoraBankSlip {
+  barcode: string | null;
+  digitable: string | null;
+  url: string | null;
+  ourNumber?: string | null;
+  registered?: boolean;
+}
 
 const formatBRL = (value: string | number | null | undefined) => {
   const num = Number(value);
   if (!Number.isFinite(num)) return '—';
   return num.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
+};
+
+const formatDateBR = (iso?: string | null) => {
+  if (!iso) return '';
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(iso);
+  if (m) return `${m[3]}/${m[2]}/${m[1]}`;
+  return iso;
+};
+
+const isSafeHttpsUrl = (raw?: string | null): boolean => {
+  if (!raw) return false;
+  try {
+    return new URL(raw).protocol === 'https:';
+  } catch {
+    return false;
+  }
 };
 
 const formatCep = (raw: string) => {
@@ -98,7 +121,8 @@ export default function BagDrawer({
   const [shippingMsg, setShippingMsg] = useState('');
   const [shippingError, setShippingError] = useState('');
 
-  // Order submission & Pix
+  // Order submission & Cora payment (Pix / Boleto bancário)
+  const [paymentMethod, setPaymentMethod] = useState<CoraPaymentMethod>('PIX');
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState('');
   const [confirmedOrder, setConfirmedOrder] = useState<{
@@ -110,12 +134,16 @@ export default function BagDrawer({
   } | null>(null);
   const [pixPayload, setPixPayload] = useState('');
   const [pixQrUrl, setPixQrUrl] = useState('');
-  const [copiedPix, setCopiedPix] = useState(false);
+  const [copiedField, setCopiedField] = useState<
+    'pix' | 'digitable' | 'barcode' | 'invoiceId' | null
+  >(null);
   const [paymentInfo, setPaymentInfo] = useState<{
     configured: boolean;
     env?: string;
+    paymentMethod: CoraPaymentMethod;
     status: string;
     invoiceId?: string | null;
+    bankSlip?: CoraBankSlip | null;
     dueDate?: string | null;
     paidAt?: string | null;
     message?: string;
@@ -159,6 +187,7 @@ export default function BagDrawer({
       setPixPayload('');
       setPixQrUrl('');
       setPaymentInfo(null);
+      setCopiedField(null);
       setSubmitError('');
     }
   }, [open, step]);
@@ -306,6 +335,7 @@ export default function BagDrawer({
         headers,
         body: JSON.stringify({
           code: orderCode,
+          paymentMethod,
           firstName: cleanName.split(/\s+/)[0] || cleanName,
           city: cityLabel,
           items: items.map((it) => ({
@@ -330,9 +360,10 @@ export default function BagDrawer({
         }),
       });
       const data = await res.json().catch(() => ({}));
-      if (!res.ok || !data?.order) {
+      if (!res.ok || !data?.order || !data?.payment?.configured) {
         setSubmitError(
-          data?.error || 'Não foi possível finalizar seu pedido. Tente novamente.'
+          data?.error ||
+            'Não foi possível emitir a cobrança no Banco Cora agora. Tente novamente em instantes.'
         );
         return;
       }
@@ -340,14 +371,41 @@ export default function BagDrawer({
       const createdTotal = Number(data.order.total || subtotal);
       const createdCode = String(data.order.code || orderCode);
       const serverPayment = data.payment || {};
+      const resolvedMethod: CoraPaymentMethod =
+        serverPayment.paymentMethod === 'BANK_SLIP' ? 'BANK_SLIP' : 'PIX';
       const dynamicEmv =
         typeof serverPayment.pixEmv === 'string' ? serverPayment.pixEmv.trim() : '';
+      const bankSlip: CoraBankSlip | null =
+        serverPayment.bankSlip && typeof serverPayment.bankSlip === 'object'
+          ? {
+              barcode:
+                typeof serverPayment.bankSlip.barcode === 'string'
+                  ? serverPayment.bankSlip.barcode
+                  : null,
+              digitable:
+                typeof serverPayment.bankSlip.digitable === 'string'
+                  ? serverPayment.bankSlip.digitable
+                  : null,
+              url:
+                typeof serverPayment.bankSlip.url === 'string' &&
+                isSafeHttpsUrl(serverPayment.bankSlip.url)
+                  ? serverPayment.bankSlip.url
+                  : null,
+              ourNumber:
+                typeof serverPayment.bankSlip.ourNumber === 'string'
+                  ? serverPayment.bankSlip.ourNumber
+                  : null,
+              registered: Boolean(serverPayment.bankSlip.registered),
+            }
+          : null;
 
       setPaymentInfo({
-        configured: Boolean(serverPayment.configured),
+        configured: true,
         env: typeof serverPayment.env === 'string' ? serverPayment.env : undefined,
+        paymentMethod: resolvedMethod,
         status: String(serverPayment.status || data.order.status || 'awaiting_payment'),
         invoiceId: serverPayment.invoiceId || null,
+        bankSlip,
         dueDate: serverPayment.dueDate || null,
         paidAt: null,
         message:
@@ -395,11 +453,14 @@ export default function BagDrawer({
     }
   };
 
-  const handleCopy = (text: string) => {
+  const handleCopy = (
+    text: string,
+    field: 'pix' | 'digitable' | 'barcode' | 'invoiceId'
+  ) => {
     if (!text) return;
     navigator.clipboard?.writeText(text).catch(() => {});
-    setCopiedPix(true);
-    window.setTimeout(() => setCopiedPix(false), 2000);
+    setCopiedField(field);
+    window.setTimeout(() => setCopiedField(null), 2000);
   };
 
   const handleManualCheckPayment = async () => {
@@ -428,7 +489,7 @@ export default function BagDrawer({
   };
 
   const selectedQuote = quotes.find((q) => q.id === selectedQuoteId) || null;
-  const hasCardUrl = isValidPaymentUrl(storeConfig.cardPaymentUrl);
+  void storeConfig;
 
   return (
     <>
@@ -484,8 +545,8 @@ export default function BagDrawer({
               </h3>
               <p className="confirmed-text">
                 {paymentInfo?.status === 'paid' || paymentInfo?.status === 'delivered'
-                  ? 'Recebemos a confirmação bancária do seu Pix pela Cora. Seu pedido já foi liberado para preparação e emissão da etiqueta no Melhor Envio.'
-                  : 'A etiqueta de envio e a preparação do pedido são liberadas automaticamente assim que a Cora confirmar o pagamento do Pix.'}
+                  ? 'Recebemos a confirmação bancária do seu pagamento pela Cora. Seu pedido já foi liberado para preparação e emissão da etiqueta no Melhor Envio.'
+                  : 'A etiqueta de envio e a preparação do pedido são liberadas automaticamente assim que a Cora confirmar o pagamento.'}
               </p>
 
               <div className="confirmed-summary">
@@ -507,6 +568,29 @@ export default function BagDrawer({
                   <span>Entrega</span>
                   <span>{confirmedOrder.city}</span>
                 </div>
+                <div className="drawer-summary-line">
+                  <span>Forma de pagamento</span>
+                  <span>
+                    {paymentInfo?.paymentMethod === 'BANK_SLIP'
+                      ? 'Boleto bancário (Banco Cora)'
+                      : 'Pix dinâmico (Banco Cora)'}
+                  </span>
+                </div>
+                {paymentInfo?.invoiceId && (
+                  <div className="drawer-summary-line cora-id-row">
+                    <span>ID da cobrança Cora</span>
+                    <span className="cora-id-value">
+                      <code className="tabular">{paymentInfo.invoiceId}</code>
+                      <button
+                        type="button"
+                        className="link-btn"
+                        onClick={() => handleCopy(paymentInfo.invoiceId!, 'invoiceId')}
+                      >
+                        {copiedField === 'invoiceId' ? 'Copiado' : 'Copiar ID'}
+                      </button>
+                    </span>
+                  </div>
+                )}
                 <div className="drawer-summary-line">
                   <span>Status</span>
                   <span
@@ -531,7 +615,140 @@ export default function BagDrawer({
 
               {paymentInfo?.status === 'paid' || paymentInfo?.status === 'delivered' ? (
                 <div className="review-success-banner" role="status">
-                  Pagamento Pix confirmado automaticamente pelo Banco Cora.
+                  Pagamento confirmado automaticamente pelo Banco Cora.
+                </div>
+              ) : paymentInfo?.paymentMethod === 'BANK_SLIP' ? (
+                <div className="pix-panel">
+                  <div className="pix-status-row">
+                    <span>Boleto bancário · Banco Cora</span>
+                    <span>
+                      {paymentInfo.env === 'stage'
+                        ? 'Ambiente Sandbox'
+                        : paymentInfo.dueDate
+                        ? `Venc. ${formatDateBR(paymentInfo.dueDate)}`
+                        : 'Boleto registrado'}
+                    </span>
+                  </div>
+
+                  <div className="pix-qr-card">
+                    <div className="pix-amount">
+                      {formatBRL(confirmedOrder.total)}
+                    </div>
+                    <div className="pix-merchant">
+                      Pedido #{confirmedOrder.code}
+                      {paymentInfo.dueDate
+                        ? ` · Vencimento ${formatDateBR(paymentInfo.dueDate)}`
+                        : ''}
+                    </div>
+                  </div>
+
+                  {paymentInfo.bankSlip?.digitable && (
+                    <div className="pix-code-box">
+                      <span className="field-label">Linha digitável</span>
+                      <textarea
+                        readOnly
+                        className="pix-code-input tabular"
+                        rows={2}
+                        value={paymentInfo.bankSlip.digitable}
+                        aria-label="Linha digitável do boleto Cora"
+                      />
+                      <button
+                        type="button"
+                        className="btn btn-primary btn-full"
+                        onClick={() =>
+                          handleCopy(paymentInfo.bankSlip!.digitable!, 'digitable')
+                        }
+                      >
+                        {copiedField === 'digitable'
+                          ? 'Linha digitável copiada!'
+                          : 'Copiar linha digitável'}
+                      </button>
+                    </div>
+                  )}
+
+                  {paymentInfo.bankSlip?.barcode && (
+                    <div className="pix-code-box">
+                      <span className="field-label">Código de barras</span>
+                      <textarea
+                        readOnly
+                        className="pix-code-input tabular"
+                        rows={2}
+                        value={paymentInfo.bankSlip.barcode}
+                        aria-label="Código de barras do boleto Cora"
+                      />
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-full"
+                        onClick={() =>
+                          handleCopy(paymentInfo.bankSlip!.barcode!, 'barcode')
+                        }
+                      >
+                        {copiedField === 'barcode'
+                          ? 'Código de barras copiado!'
+                          : 'Copiar código de barras'}
+                      </button>
+                    </div>
+                  )}
+
+                  {paymentInfo.bankSlip?.url && (
+                    <a
+                      href={paymentInfo.bankSlip.url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="btn btn-primary btn-full"
+                    >
+                      Abrir / baixar PDF do boleto
+                    </a>
+                  )}
+
+                  {pixPayload && (
+                    <div className="pix-code-box">
+                      <span className="field-label">
+                        Pague também com o QR Code Pix do boleto
+                      </span>
+                      {pixQrUrl && (
+                        <div className="pix-qr-card">
+                          <img
+                            src={pixQrUrl}
+                            alt="QR Code Pix vinculado ao boleto Cora"
+                            className="pix-qr-img"
+                          />
+                        </div>
+                      )}
+                      <textarea
+                        readOnly
+                        className="pix-code-input"
+                        rows={3}
+                        value={pixPayload}
+                        aria-label="Código Pix Copia e Cola do boleto Cora"
+                      />
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-full"
+                        onClick={() => handleCopy(pixPayload, 'pix')}
+                      >
+                        {copiedField === 'pix'
+                          ? 'Código Pix copiado!'
+                          : 'Copiar Pix do boleto'}
+                      </button>
+                    </div>
+                  )}
+
+                  <p className="me-helper">
+                    A compensação do boleto bancário pode levar até 2 dias úteis
+                    após o pagamento (ou poucos segundos se pago via Pix).
+                  </p>
+
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-full"
+                    disabled={checkingPayment}
+                    onClick={() => void handleManualCheckPayment()}
+                  >
+                    {checkingPayment
+                      ? 'Verificando pagamento…'
+                      : 'Já paguei — verificar status'}
+                  </button>
                 </div>
               ) : pixPayload ? (
                 <div className="pix-panel">
@@ -556,7 +773,9 @@ export default function BagDrawer({
                     </div>
                     <div className="pix-merchant">
                       Pedido #{confirmedOrder.code}
-                      {paymentInfo?.dueDate ? ` · Venc. ${paymentInfo.dueDate}` : ''}
+                      {paymentInfo?.dueDate
+                        ? ` · Venc. ${formatDateBR(paymentInfo.dueDate)}`
+                        : ''}
                     </div>
                   </div>
                   <div className="pix-code-box">
@@ -570,9 +789,11 @@ export default function BagDrawer({
                     <button
                       type="button"
                       className="btn btn-primary btn-full"
-                      onClick={() => handleCopy(pixPayload)}
+                      onClick={() => handleCopy(pixPayload, 'pix')}
                     >
-                      {copiedPix ? 'Código Pix copiado!' : 'Copiar Pix Copia e Cola'}
+                      {copiedField === 'pix'
+                        ? 'Código Pix copiado!'
+                        : 'Copiar Pix Copia e Cola'}
                     </button>
                   </div>
                   <button
@@ -587,24 +808,13 @@ export default function BagDrawer({
                   </button>
                 </div>
               ) : (
-                <div className="pix-notice" role="status">
-                  <strong>Cobrança Pix dinâmica em preparação</strong>
+                <div className="pix-notice" role="alert">
+                  <strong>Cobrança não disponível</strong>
                   <span>
-                    {paymentInfo?.message ||
-                      'A cobrança Pix individual pela API do Banco Cora ainda aguarda configuração das credenciais e certificados no servidor.'}
+                    Não foi possível exibir os dados da cobrança no Banco Cora.
+                    Tente fazer o pedido novamente em instantes.
                   </span>
                 </div>
-              )}
-
-              {hasCardUrl && (
-                <a
-                  href={storeConfig.cardPaymentUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="btn btn-ghost btn-full"
-                >
-                  Pagar com cartão
-                </a>
               )}
 
               <button
@@ -665,6 +875,7 @@ export default function BagDrawer({
                         <button
                           type="button"
                           className="qty-btn"
+                          disabled={item.qty >= (item.maxQty ?? 50)}
                           aria-label={`Aumentar quantidade de ${item.productName}`}
                           onClick={() =>
                             onUpdateQty(item.productId, item.kitId, 1)
@@ -986,6 +1197,46 @@ export default function BagDrawer({
                 </div>
               </div>
 
+              <div className="field-group">
+                <span className="field-label">Forma de pagamento (Banco Cora)</span>
+                <div
+                  className="bag-quotes-list"
+                  role="radiogroup"
+                  aria-label="Escolha a forma de pagamento"
+                >
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked={paymentMethod === 'PIX'}
+                    className={`bag-quote-option${paymentMethod === 'PIX' ? ' is-selected' : ''}`}
+                    onClick={() => setPaymentMethod('PIX')}
+                  >
+                    <span className="bag-quote-info">
+                      <strong>Pix</strong>
+                      <span className="me-helper">
+                        QR Code e Copia e Cola com confirmação automática
+                      </span>
+                    </span>
+                    <span className="bag-quote-price">Imediato</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked={paymentMethod === 'BANK_SLIP'}
+                    className={`bag-quote-option${paymentMethod === 'BANK_SLIP' ? ' is-selected' : ''}`}
+                    onClick={() => setPaymentMethod('BANK_SLIP')}
+                  >
+                    <span className="bag-quote-info">
+                      <strong>Boleto bancário</strong>
+                      <span className="me-helper">
+                        Linha digitável, PDF e QR Code Pix (quando disponível)
+                      </span>
+                    </span>
+                    <span className="bag-quote-price">Até 3 dias úteis</span>
+                  </button>
+                </div>
+              </div>
+
               {submitError && (
                 <p className="checkout-error" role="alert">
                   {submitError}
@@ -1027,7 +1278,13 @@ export default function BagDrawer({
                 className="btn btn-primary btn-full"
                 disabled={submitting}
               >
-                {submitting ? 'Confirmando pedido...' : 'Confirmar pedido'}
+                {submitting
+                  ? paymentMethod === 'BANK_SLIP'
+                    ? 'Emitindo boleto...'
+                    : 'Gerando Pix...'
+                  : paymentMethod === 'BANK_SLIP'
+                  ? 'Confirmar e gerar boleto'
+                  : 'Confirmar e gerar Pix'}
               </button>
             )}
           </div>

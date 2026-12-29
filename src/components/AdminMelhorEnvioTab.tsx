@@ -1407,6 +1407,22 @@ export default function AdminMelhorEnvioTab({
                   )}
                 </div>
               </div>
+              {(selectedOrder.paymentMethod || selectedOrder.coraInvoiceId) && (
+                <p className="me-helper tabular">
+                  <strong>Cobrança Cora:</strong>{' '}
+                  {selectedOrder.paymentMethod === 'BANK_SLIP'
+                    ? 'Boleto bancário'
+                    : selectedOrder.paymentMethod === 'PIX'
+                    ? 'Pix dinâmico'
+                    : selectedOrder.paymentMethod || '—'}
+                  {selectedOrder.coraInvoiceId ? (
+                    <>
+                      {' · ID: '}
+                      <code>{selectedOrder.coraInvoiceId}</code>
+                    </>
+                  ) : null}
+                </p>
+              )}
               <ul className="order-card-items">
                 {selectedOrder.items.map((it, idx) => (
                   <li key={`${selectedOrder.code}-${idx}`}>
@@ -1417,7 +1433,7 @@ export default function AdminMelhorEnvioTab({
               {selectedOrder.status !== 'paid' && selectedOrder.status !== 'delivered' && (
                 <p className="me-helper">
                   Por segurança, a geração de etiquetas do Melhor Envio permanece
-                  bloqueada até a confirmação bancária real do Pix pela Cora.
+                  bloqueada até a confirmação bancária real do pagamento (Pix ou Boleto) pela Cora.
                 </p>
               )}
             </div>

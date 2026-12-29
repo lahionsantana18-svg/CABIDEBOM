@@ -21,11 +21,14 @@ import {
   type PublicReview,
   type ReviewStats,
 } from './types/reviews';
-import type { FlashSaleConfig, WhatsAppClickProduct } from './types/admin';
+import type {
+  CapybPromoConfig,
+  FlashSaleConfig,
+  WhatsAppClickProduct,
+} from './types/admin';
 import {
   buildWhatsAppOrderUrl,
   fetchPublicStoreConfig,
-  formatDisplayPixKey,
   formatDisplayWhatsApp,
   hasSavedStoreConfig,
   loadStoreConfig,
@@ -33,10 +36,12 @@ import {
 } from './config/store';
 import veludoEmUsoImg from './assets/images/veludo_em_uso_1798497792364.jpg';
 import madeiraEmUsoImg from './assets/images/madeira_em_uso_1798497792002.jpg';
+import capybPromoImg from './assets/images/capyb_promo_studio_1798561306958.jpg';
 
 gsap.registerPlugin(ScrollTrigger);
 
 type ProductId = 'veludo' | 'madeira';
+type BagProductId = ProductId | 'capyb';
 
 interface KitOption {
   id: string;
@@ -374,9 +379,21 @@ export default function App() {
     updatedAt: null,
   });
   const [flashNowMs, setFlashNowMs] = useState<number>(() => Date.now());
+  const [capybPromo, setCapybPromo] = useState<CapybPromoConfig>({
+    enabled: true,
+    active: true,
+    soldOut: false,
+    promoPrice: 1,
+    normalPrice: 19.9,
+    maxPerOrder: 1,
+    stockLimit: 50,
+    soldCount: 0,
+    remainingStock: 50,
+    updatedAt: null,
+  });
   const [bagOpen, setBagOpen] = useState<boolean>(false);
   const [bagEntries, setBagEntries] = useState<
-    Array<{ productId: ProductId; kitId: string; qty: number }>
+    Array<{ productId: BagProductId; kitId: string; qty: number }>
   >(() => {
     try {
       const raw = window.localStorage.getItem('cabide_bom_bag_v1');
@@ -386,7 +403,9 @@ export default function App() {
       return parsed.filter(
         (it) =>
           it &&
-          (it.productId === 'veludo' || it.productId === 'madeira') &&
+          (it.productId === 'veludo' ||
+            it.productId === 'madeira' ||
+            it.productId === 'capyb') &&
           typeof it.kitId === 'string' &&
           Number.isInteger(it.qty) &&
           it.qty > 0
@@ -524,20 +543,42 @@ export default function App() {
       });
   };
 
+  const fetchPublicCapybPromo = () => {
+    fetch('/api/capyb-promo', { cache: 'no-store' })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (data && typeof data.enabled === 'boolean') {
+          setCapybPromo(data as CapybPromoConfig);
+        }
+      })
+      .catch(() => {
+        // Keep current promo state on transient network failure
+      });
+  };
+
   useEffect(() => {
     fetchPublicReviews();
     fetchPublicFlashSale();
-    const pollId = window.setInterval(fetchPublicFlashSale, 30_000);
+    fetchPublicCapybPromo();
+    const pollId = window.setInterval(() => {
+      fetchPublicFlashSale();
+      fetchPublicCapybPromo();
+    }, 30_000);
     const onVisible = () => {
       if (document.visibilityState === 'visible') {
         fetchPublicFlashSale();
+        fetchPublicCapybPromo();
       }
     };
-    window.addEventListener('focus', fetchPublicFlashSale);
+    const onFocus = () => {
+      fetchPublicFlashSale();
+      fetchPublicCapybPromo();
+    };
+    window.addEventListener('focus', onFocus);
     document.addEventListener('visibilitychange', onVisible);
     return () => {
       window.clearInterval(pollId);
-      window.removeEventListener('focus', fetchPublicFlashSale);
+      window.removeEventListener('focus', onFocus);
       document.removeEventListener('visibilitychange', onVisible);
     };
   }, []);
@@ -881,6 +922,27 @@ export default function App() {
 
   const resolvedBagItems: BagItem[] = bagEntries
     .map((entry) => {
+      if (entry.productId === 'capyb') {
+        if (!capybPromo.enabled) return null;
+        const maxQty = Math.max(1, capybPromo.maxPerOrder || 1);
+        return {
+          productId: 'capyb',
+          productName: 'Capyb',
+          kitId: 'capyb-1',
+          label: '1 unidade · Promoção limitada',
+          units: 1,
+          qty: Math.min(maxQty, entry.qty),
+          maxQty,
+          image: capybPromoImg,
+          unitPrice: capybPromo.active
+            ? capybPromo.promoPrice
+            : capybPromo.normalPrice,
+          normalPrice:
+            capybPromo.active && capybPromo.normalPrice > capybPromo.promoPrice
+              ? capybPromo.normalPrice
+              : undefined,
+        } as BagItem;
+      }
       const product = getProductById(entry.productId);
       const kit = product.kits.find((k) => k.id === entry.kitId);
       if (!kit) return null;
@@ -907,34 +969,44 @@ export default function App() {
 
   const bagItemCount = resolvedBagItems.reduce((sum, it) => sum + it.qty, 0);
 
-  const addToBag = (productId: ProductId, kitId: string, qty = 1) => {
+  const addToBag = (productId: BagProductId, kitId: string, qty = 1) => {
+    const maxAllowed =
+      productId === 'capyb' ? Math.max(1, capybPromo.maxPerOrder || 1) : 50;
     setBagEntries((prev) => {
       const idx = prev.findIndex(
         (it) => it.productId === productId && it.kitId === kitId
       );
       if (idx >= 0) {
         const next = prev.slice();
-        next[idx] = { ...next[idx], qty: Math.min(50, next[idx].qty + qty) };
+        next[idx] = {
+          ...next[idx],
+          qty: Math.min(maxAllowed, next[idx].qty + qty),
+        };
         return next;
       }
-      return [...prev, { productId, kitId, qty: Math.min(50, Math.max(1, qty)) }];
+      return [
+        ...prev,
+        { productId, kitId, qty: Math.min(maxAllowed, Math.max(1, qty)) },
+      ];
     });
     setBagOpen(true);
   };
 
-  const updateBagQty = (productId: ProductId, kitId: string, delta: number) => {
+  const updateBagQty = (productId: BagProductId, kitId: string, delta: number) => {
+    const maxAllowed =
+      productId === 'capyb' ? Math.max(1, capybPromo.maxPerOrder || 1) : 50;
     setBagEntries((prev) =>
       prev
         .map((it) =>
           it.productId === productId && it.kitId === kitId
-            ? { ...it, qty: Math.min(50, it.qty + delta) }
+            ? { ...it, qty: Math.min(maxAllowed, it.qty + delta) }
             : it
         )
         .filter((it) => it.qty > 0)
     );
   };
 
-  const removeBagItem = (productId: ProductId, kitId: string) => {
+  const removeBagItem = (productId: BagProductId, kitId: string) => {
     setBagEntries((prev) =>
       prev.filter((it) => !(it.productId === productId && it.kitId === kitId))
     );
@@ -1011,10 +1083,7 @@ export default function App() {
     storeConfig.whatsapp
   );
 
-  const hasPixKey = Boolean(storeConfig.pixKey.trim());
-  const normalizedDisplayKey = hasPixKey
-    ? formatDisplayPixKey(storeConfig.pixKey, storeConfig.pixKeyType)
-    : '';
+  const displayCnpj = storeConfig.cnpj || '66.336.797/0001-00';
 
   return (
     <>
@@ -1176,9 +1245,7 @@ export default function App() {
                 <span aria-hidden="true">·</span>
                 <span>Pedido direto no WhatsApp {displayWhatsApp}</span>
                 <span aria-hidden="true">·</span>
-                <span className="tabular">
-                  CNPJ {storeConfig.pixKeyType === 'cnpj' && normalizedDisplayKey ? normalizedDisplayKey : '66.336.797/0001-00'}
-                </span>
+                <span className="tabular">CNPJ {displayCnpj}</span>
               </div>
             </div>
 
@@ -1315,6 +1382,71 @@ export default function App() {
                 );
               })}
             </div>
+
+            {capybPromo.enabled && (
+              <article
+                className="capyb-promo-card"
+                aria-labelledby="capyb-promo-title"
+              >
+                <div className="capyb-promo-media">
+                  <img
+                    src={capybPromoImg}
+                    alt="Capyb — item promocional limitado de lançamento CABIDE BOM"
+                    className="capyb-promo-img"
+                    loading="lazy"
+                  />
+                </div>
+                <div className="capyb-promo-body">
+                  <span className="capyb-promo-kicker">
+                    Promoção limitada de lançamento
+                  </span>
+                  <h3 id="capyb-promo-title" className="capyb-promo-title">
+                    Capyb · 1 unidade
+                  </h3>
+                  <p className="capyb-promo-desc">
+                    Item especial de lançamento com pagamento exclusivo pelo site
+                    via Pix dinâmico ou Boleto bancário (Banco Cora).
+                  </p>
+                  <div className="capyb-promo-meta tabular">
+                    <span className="capyb-promo-price">
+                      {formatBRL(
+                        capybPromo.active
+                          ? capybPromo.promoPrice
+                          : capybPromo.normalPrice
+                      )}
+                    </span>
+                    {capybPromo.active &&
+                      capybPromo.normalPrice > capybPromo.promoPrice && (
+                        <s className="capyb-promo-old">
+                          {formatBRL(capybPromo.normalPrice)}
+                        </s>
+                      )}
+                    <span className="capyb-promo-note">
+                      Limite de {capybPromo.maxPerOrder} por pedido
+                      {capybPromo.remainingStock !== null
+                        ? ` · ${capybPromo.remainingStock} disponível(is)`
+                        : ''}
+                    </span>
+                  </div>
+                  <div className="capyb-promo-actions">
+                    <button
+                      type="button"
+                      className="btn btn-primary btn-site-buy"
+                      disabled={capybPromo.soldOut}
+                      onClick={() => addToBag('capyb', 'capyb-1', 1)}
+                    >
+                      {capybPromo.soldOut
+                        ? 'Estoque promocional esgotado'
+                        : `Comprar Capyb por ${formatBRL(
+                            capybPromo.active
+                              ? capybPromo.promoPrice
+                              : capybPromo.normalPrice
+                          )}`}
+                    </button>
+                  </div>
+                </div>
+              </article>
+            )}
           </div>
         </section>
 
@@ -2084,10 +2216,7 @@ export default function App() {
                     </div>
                   </div>
                   <p className="guarantee-seal-cnpj tabular">
-                    Loja oficial verificada · CNPJ{' '}
-                    {storeConfig.pixKeyType === 'cnpj' && normalizedDisplayKey
-                      ? normalizedDisplayKey
-                      : '66.336.797/0001-00'}
+                    Loja oficial verificada · CNPJ {displayCnpj}
                   </p>
                 </div>
               </div>
@@ -2274,12 +2403,7 @@ export default function App() {
           <div className="footer-left">
             <span className="footer-brand">CABIDE BOM</span>
             <span>Veludo Preto e Madeira Natural</span>
-            <span className="footer-cnpj tabular">
-              CNPJ{' '}
-              {storeConfig.pixKeyType === 'cnpj' && normalizedDisplayKey
-                ? normalizedDisplayKey
-                : '66.336.797/0001-00'}
-            </span>
+            <span className="footer-cnpj tabular">CNPJ {displayCnpj}</span>
           </div>
           <div className="footer-right">
             <a
@@ -2421,6 +2545,9 @@ export default function App() {
         onFlashSaleUpdated={(next) => {
           setFlashSale(next);
           setFlashNowMs(Date.now());
+        }}
+        onCapybPromoUpdated={(next) => {
+          setCapybPromo(next);
         }}
       />
     </>

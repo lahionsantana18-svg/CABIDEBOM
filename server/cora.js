@@ -2,6 +2,9 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import https from 'node:https';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const APP_ROOT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 const CORA_ENDPOINTS = {
   stage: 'https://matls-clients.api.stage.cora.com.br',
@@ -43,10 +46,20 @@ function decodePemMaterial(raw) {
   return '';
 }
 
+function resolveCertFilePath(rawPath) {
+  const p = stripSurroundingQuotes(rawPath);
+  if (!p) return '';
+  if (path.isAbsolute(p)) return p;
+  // On Hostinger Passenger, process.cwd() can differ from the app directory
+  const cwdCandidate = path.resolve(process.cwd(), p);
+  if (fs.existsSync(cwdCandidate)) return cwdCandidate;
+  return path.resolve(APP_ROOT_DIR, p);
+}
+
 function readPemFromPath(rawPath) {
   const p = stripSurroundingQuotes(rawPath);
   if (!p) return { pem: '', error: null };
-  const resolved = path.resolve(p);
+  const resolved = resolveCertFilePath(p);
   if (!fs.existsSync(resolved)) {
     return { pem: '', error: 'file_not_found' };
   }
@@ -66,26 +79,6 @@ export function getCoraConfig() {
   const baseUrl = CORA_ENDPOINTS[env];
   const clientId = stripSurroundingQuotes(process.env.CORA_CLIENT_ID);
   const webhookSecret = stripSurroundingQuotes(process.env.CORA_WEBHOOK_SECRET);
-  const phpProxyUrl = stripSurroundingQuotes(process.env.CORA_PHP_PROXY_URL);
-  const proxySecret = stripSurroundingQuotes(process.env.CORA_PROXY_SECRET);
-
-  // Preferred hybrid mode when certs live outside public_html on Hostinger PHP
-  const hasValidProxyUrl = /^https:\/\//i.test(phpProxyUrl);
-  if (hasValidProxyUrl && proxySecret) {
-    return {
-      mode: 'php_proxy',
-      env,
-      baseUrl,
-      phpProxyUrl,
-      proxySecret,
-      clientId: '',
-      certPem: '',
-      keyPem: '',
-      webhookSecret,
-      configured: true,
-      missing: [],
-    };
-  }
 
   let certPem = decodePemMaterial(process.env.CORA_CERT_PEM);
   let certError = null;
@@ -104,38 +97,49 @@ export function getCoraConfig() {
   }
 
   const missing = [];
-  if (phpProxyUrl && !hasValidProxyUrl) {
-    missing.push('CORA_PHP_PROXY_URL (use https://)');
-  } else if (phpProxyUrl && !proxySecret) {
-    missing.push('CORA_PROXY_SECRET');
-  } else {
-    if (!clientId) missing.push('CORA_CLIENT_ID');
-    if (!certPem) {
-      missing.push(
-        certError
-          ? `CORA_CERT_PATH (${certError})`
-          : 'CORA_CERT_PEM / CORA_CERT_PATH'
-      );
-    }
-    if (!keyPem) {
-      missing.push(
-        keyError
-          ? `CORA_KEY_PATH (${keyError})`
-          : 'CORA_KEY_PEM / CORA_KEY_PATH'
-      );
-    }
+  if (!clientId) missing.push('CORA_CLIENT_ID');
+  if (!certPem) {
+    missing.push(
+      certError
+        ? `CORA_CERT_PATH (${certError})`
+        : 'CORA_CERT_PATH / CORA_CERT_PEM'
+    );
+  }
+  if (!keyPem) {
+    missing.push(
+      keyError
+        ? `CORA_KEY_PATH (${keyError})`
+        : 'CORA_KEY_PATH / CORA_KEY_PEM'
+    );
   }
 
+  const rawBoletoDays = Number.parseInt(
+    stripSurroundingQuotes(process.env.CORA_BOLETO_DUE_BUSINESS_DAYS),
+    10
+  );
+  const boletoDueBusinessDays =
+    Number.isInteger(rawBoletoDays) && rawBoletoDays >= 1 && rawBoletoDays <= 30
+      ? rawBoletoDays
+      : 3;
+
+  const rawPixDays = Number.parseInt(
+    stripSurroundingQuotes(process.env.CORA_PIX_DUE_DAYS),
+    10
+  );
+  const pixDueDays =
+    Number.isInteger(rawPixDays) && rawPixDays >= 0 && rawPixDays <= 15
+      ? rawPixDays
+      : 1;
+
   return {
-    mode: 'mtls_direct',
     env,
     baseUrl,
-    phpProxyUrl: '',
-    proxySecret: '',
     clientId,
     certPem,
     keyPem,
     webhookSecret,
+    boletoDueBusinessDays,
+    pixDueDays,
     configured: missing.length === 0,
     missing,
   };
@@ -149,80 +153,15 @@ export function getCoraPublicStatus() {
   const cfg = getCoraConfig();
   return {
     configured: cfg.configured,
-    mode: cfg.mode,
+    mode: 'mtls_direct',
     env: cfg.env,
     baseUrl: cfg.baseUrl,
     missing: cfg.missing,
+    boletoDueBusinessDays: cfg.boletoDueBusinessDays,
+    pixDueDays: cfg.pixDueDays,
     webhookSecretConfigured: Boolean(cfg.webhookSecret),
     webhookPath: '/api/webhooks/cora',
   };
-}
-
-function phpProxyRequest(cfg, payload) {
-  return new Promise((resolve, reject) => {
-    const parsed = new URL(cfg.phpProxyUrl);
-    if (parsed.protocol !== 'https:') {
-      reject(new Error('CORA_PHP_PROXY_URL requires HTTPS.'));
-      return;
-    }
-
-    const bodyBuf = Buffer.from(JSON.stringify(payload), 'utf8');
-    const req = https.request(
-      {
-        protocol: parsed.protocol,
-        hostname: parsed.hostname,
-        port: parsed.port || 443,
-        path: `${parsed.pathname}${parsed.search}`,
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Accept: 'application/json',
-          'X-Cora-Proxy-Secret': cfg.proxySecret,
-          'Content-Length': String(bodyBuf.length),
-        },
-        rejectUnauthorized: true,
-        minVersion: 'TLSv1.2',
-        timeout: REQUEST_TIMEOUT_MS,
-      },
-      (res) => {
-        const chunks = [];
-        let totalBytes = 0;
-
-        res.on('data', (chunk) => {
-          totalBytes += chunk.length;
-          if (totalBytes > MAX_RESPONSE_BYTES) {
-            req.destroy(new Error('Cora PHP proxy response exceeded max size.'));
-            return;
-          }
-          chunks.push(chunk);
-        });
-
-        res.on('end', () => {
-          const text = Buffer.concat(chunks).toString('utf8');
-          let json = null;
-          if (text) {
-            try {
-              json = JSON.parse(text);
-            } catch {
-              json = null;
-            }
-          }
-          resolve({
-            status: res.statusCode || 0,
-            ok: (res.statusCode || 0) >= 200 && (res.statusCode || 0) < 300,
-            json,
-          });
-        });
-      }
-    );
-
-    req.on('timeout', () => {
-      req.destroy(new Error('Cora PHP proxy request timed out.'));
-    });
-    req.on('error', (err) => reject(err));
-    req.write(bodyBuf);
-    req.end();
-  });
 }
 
 function getMtlsAgent(cfg) {
@@ -401,11 +340,79 @@ function sanitizeCoraText(raw, maxLen) {
     .slice(0, maxLen);
 }
 
-export async function createCoraPixInvoice({
+function sanitizeHttpsUrl(raw) {
+  const str = String(raw ?? '').trim();
+  if (!str) return null;
+  try {
+    const parsed = new URL(str);
+    return parsed.protocol === 'https:' ? parsed.toString() : null;
+  } catch {
+    return null;
+  }
+}
+
+export function addBusinessDaysSaoPaulo(businessDays = 3) {
+  const target = new Date();
+  let remaining = Math.max(1, Math.min(30, Math.round(Number(businessDays) || 3)));
+  while (remaining > 0) {
+    target.setUTCDate(target.getUTCDate() + 1);
+    const weekday = new Intl.DateTimeFormat('en-US', {
+      timeZone: 'America/Sao_Paulo',
+      weekday: 'short',
+    }).format(target);
+    if (weekday !== 'Sat' && weekday !== 'Sun') {
+      remaining -= 1;
+    }
+  }
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'America/Sao_Paulo',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(target);
+}
+
+function extractBankSlip(rawInvoice) {
+  const src =
+    rawInvoice?.payment_options?.bank_slip || rawInvoice?.bank_slip || null;
+  if (!src || typeof src !== 'object') return null;
+  const barcode =
+    typeof src.barcode === 'string' && src.barcode.trim()
+      ? src.barcode.trim()
+      : null;
+  const digitable =
+    typeof src.digitable === 'string' && src.digitable.trim()
+      ? src.digitable.trim()
+      : null;
+  const url = sanitizeHttpsUrl(src.url);
+  const ourNumber =
+    typeof src.our_number === 'string' && src.our_number.trim()
+      ? src.our_number.trim()
+      : null;
+  if (!barcode && !digitable && !url) return null;
+  return {
+    barcode,
+    digitable,
+    url,
+    ourNumber,
+    registered: Boolean(src.registered),
+  };
+}
+
+function extractPixEmv(rawInvoice) {
+  const candidate =
+    rawInvoice?.pix?.emv ?? rawInvoice?.payment_options?.pix?.emv ?? '';
+  return typeof candidate === 'string' && candidate.trim()
+    ? candidate.trim()
+    : null;
+}
+
+export async function createCoraInvoice({
   orderCode,
   amountCents,
   customer,
   items,
+  paymentMethod = 'PIX',
   dueDate,
 }) {
   const cfg = getCoraConfig();
@@ -461,14 +468,26 @@ export async function createCoraPixInvoice({
     );
   }
 
+  const methodNormalized = String(paymentMethod || 'PIX').trim().toUpperCase();
+  if (methodNormalized !== 'PIX' && methodNormalized !== 'BANK_SLIP') {
+    const err = new Error('Método de pagamento inválido. Escolha Pix ou Boleto bancário.');
+    err.code = 'CORA_INVALID_PAYMENT_METHOD';
+    throw err;
+  }
+
   const finalDueDate =
     typeof dueDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(dueDate)
       ? dueDate
-      : getSaoPauloDateString(1);
+      : methodNormalized === 'BANK_SLIP'
+      ? addBusinessDaysSaoPaulo(cfg.boletoDueBusinessDays)
+      : getSaoPauloDateString(cfg.pixDueDays);
+
+  const paymentForms =
+    methodNormalized === 'BANK_SLIP' ? ['BANK_SLIP', 'PIX'] : ['PIX'];
 
   const payload = {
     code: String(orderCode),
-    payment_forms: ['PIX'],
+    payment_forms: paymentForms,
     customer: {
       name: sanitizeCoraText(customer?.name || 'Cliente CABIDE BOM', 60),
       email: sanitizeCoraText(customer?.email || 'cliente@cabidebom.com.br', 80),
@@ -494,37 +513,28 @@ export async function createCoraPixInvoice({
     },
   };
 
+  const agent = getMtlsAgent(cfg);
   const idempotencyKey = crypto.randomUUID();
-  let resp;
-  if (cfg.mode === 'php_proxy') {
-    resp = await phpProxyRequest(cfg, {
-      action: 'create_invoice',
-      payload,
-      idempotencyKey,
+  const bodyStr = JSON.stringify(payload);
+  const callCreate = async (token) =>
+    mtlsRequest({
+      url: `${cfg.baseUrl}/v2/invoices`,
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Idempotency-Key': idempotencyKey,
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+      },
+      body: bodyStr,
+      agent,
     });
-  } else {
-    const agent = getMtlsAgent(cfg);
-    const bodyStr = JSON.stringify(payload);
-    const callCreate = async (token) =>
-      mtlsRequest({
-        url: `${cfg.baseUrl}/v2/invoices`,
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${token}`,
-          'Idempotency-Key': idempotencyKey,
-          'Content-Type': 'application/json',
-          Accept: 'application/json',
-        },
-        body: bodyStr,
-        agent,
-      });
 
-    let token = await getCoraAccessToken();
+  let token = await getCoraAccessToken();
+  let resp = await callCreate(token);
+  if (resp.status === 401) {
+    token = await getCoraAccessToken({ forceRefresh: true });
     resp = await callCreate(token);
-    if (resp.status === 401) {
-      token = await getCoraAccessToken({ forceRefresh: true });
-      resp = await callCreate(token);
-    }
   }
 
   if (!resp.ok || !resp.json?.id) {
@@ -532,25 +542,34 @@ export async function createCoraPixInvoice({
       resp.json?.message ||
       (Array.isArray(resp.json?.errors) && resp.json.errors[0]?.message) ||
       `HTTP ${resp.status}`;
-    const err = new Error(`Cora recusou a criação da cobrança Pix (${apiErrMsg}).`);
+    const err = new Error(
+      methodNormalized === 'BANK_SLIP'
+        ? `Cora recusou a emissão do boleto (${apiErrMsg}).`
+        : `Cora recusou a criação da cobrança Pix (${apiErrMsg}).`
+    );
     err.code = 'CORA_CREATE_FAILED';
     err.httpStatus = resp.status;
     throw err;
   }
 
-  const emv =
-    typeof resp.json?.pix?.emv === 'string' && resp.json.pix.emv.trim()
-      ? resp.json.pix.emv.trim()
-      : null;
-
   return {
     env: cfg.env,
+    paymentMethod: methodNormalized,
     invoiceId: String(resp.json.id),
     rawStatus: String(resp.json.status || 'OPEN').toUpperCase(),
     totalAmountCents: Number(resp.json.total_amount ?? integerCents),
-    emv,
-    dueDate: finalDueDate,
+    emv: extractPixEmv(resp.json),
+    bankSlip: extractBankSlip(resp.json),
+    dueDate:
+      typeof resp.json?.payment_terms?.due_date === 'string' &&
+      /^\d{4}-\d{2}-\d{2}$/.test(resp.json.payment_terms.due_date)
+        ? resp.json.payment_terms.due_date
+        : finalDueDate,
   };
+}
+
+export async function createCoraPixInvoice(params) {
+  return createCoraInvoice({ ...params, paymentMethod: 'PIX' });
 }
 
 export async function getCoraInvoice(invoiceId) {
@@ -564,31 +583,23 @@ export async function getCoraInvoice(invoiceId) {
     throw err;
   }
 
-  let resp;
-  if (cfg.mode === 'php_proxy') {
-    resp = await phpProxyRequest(cfg, {
-      action: 'get_invoice',
-      invoiceId: cleanId,
+  const agent = getMtlsAgent(cfg);
+  const callGet = async (token) =>
+    mtlsRequest({
+      url: `${cfg.baseUrl}/v2/invoices/${encodeURIComponent(cleanId)}`,
+      method: 'GET',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        Accept: 'application/json',
+      },
+      agent,
     });
-  } else {
-    const agent = getMtlsAgent(cfg);
-    const callGet = async (token) =>
-      mtlsRequest({
-        url: `${cfg.baseUrl}/v2/invoices/${encodeURIComponent(cleanId)}`,
-        method: 'GET',
-        headers: {
-          Authorization: `Bearer ${token}`,
-          Accept: 'application/json',
-        },
-        agent,
-      });
 
-    let token = await getCoraAccessToken();
+  let token = await getCoraAccessToken();
+  let resp = await callGet(token);
+  if (resp.status === 401) {
+    token = await getCoraAccessToken({ forceRefresh: true });
     resp = await callGet(token);
-    if (resp.status === 401) {
-      token = await getCoraAccessToken({ forceRefresh: true });
-      resp = await callGet(token);
-    }
   }
 
   if (!resp.ok || !resp.json?.id) {
@@ -604,10 +615,8 @@ export async function getCoraInvoice(invoiceId) {
     code: typeof resp.json.code === 'string' ? resp.json.code : '',
     status: String(resp.json.status || '').toUpperCase(),
     totalAmountCents: Number(resp.json.total_amount ?? NaN),
-    emv:
-      typeof resp.json?.pix?.emv === 'string' && resp.json.pix.emv.trim()
-        ? resp.json.pix.emv.trim()
-        : null,
+    emv: extractPixEmv(resp.json),
+    bankSlip: extractBankSlip(resp.json),
     paidAt:
       typeof resp.json?.payment_options?.pix?.paid_at === 'string'
         ? resp.json.payment_options.pix.paid_at

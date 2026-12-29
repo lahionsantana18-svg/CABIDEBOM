@@ -1,31 +1,26 @@
-export type PixKeyType = 'cpf' | 'cnpj' | 'email' | 'phone' | 'evp';
-
 export interface StorePaymentConfig {
-  pixKeyType: PixKeyType;
-  pixKey: string;
+  cnpj: string;
   merchantName: string;
   merchantCity: string;
   whatsapp: string;
-  cardPaymentUrl: string;
 }
 
+export const DEFAULT_CNPJ = '66.336.797/0001-00';
 export const DEFAULT_WHATSAPP_DIGITS = '5511932343284';
 export const DEFAULT_WHATSAPP_DISPLAY = '(11) 93234-3284';
 
 /**
  * Dados oficiais da loja.
- * Os pedidos são finalizados diretamente pelo WhatsApp oficial (11) 93234-3284.
+ * Os pagamentos online do site são processados exclusivamente pela API do Banco Cora (Pix dinâmico e Boleto bancário).
  */
 export const DEFAULT_STORE_CONFIG: StorePaymentConfig = {
-  pixKeyType: 'cnpj',
-  pixKey: '66.336.797/0001-00',
+  cnpj: DEFAULT_CNPJ,
   merchantName: 'CABIDE BOM',
   merchantCity: 'SAO PAULO',
   whatsapp: DEFAULT_WHATSAPP_DIGITS,
-  cardPaymentUrl: '',
 };
 
-const STORAGE_KEY = 'cabide_bom_payment_config_v1';
+const STORAGE_KEY = 'cabide_bom_store_config_v2';
 
 export function loadStoreConfig(): StorePaymentConfig {
   try {
@@ -33,11 +28,10 @@ export function loadStoreConfig(): StorePaymentConfig {
     if (!raw) return { ...DEFAULT_STORE_CONFIG };
     const parsed = JSON.parse(raw) as Partial<StorePaymentConfig>;
     return {
-      pixKeyType: parsed.pixKeyType ?? DEFAULT_STORE_CONFIG.pixKeyType,
-      pixKey:
-        typeof parsed.pixKey === 'string' && parsed.pixKey.trim()
-          ? parsed.pixKey
-          : DEFAULT_STORE_CONFIG.pixKey,
+      cnpj:
+        typeof parsed.cnpj === 'string' && parsed.cnpj.trim()
+          ? parsed.cnpj.trim()
+          : DEFAULT_STORE_CONFIG.cnpj,
       merchantName:
         typeof parsed.merchantName === 'string' && parsed.merchantName.trim()
           ? parsed.merchantName
@@ -50,10 +44,6 @@ export function loadStoreConfig(): StorePaymentConfig {
         typeof parsed.whatsapp === 'string' && parsed.whatsapp.trim()
           ? parsed.whatsapp.trim()
           : DEFAULT_STORE_CONFIG.whatsapp,
-      cardPaymentUrl:
-        typeof parsed.cardPaymentUrl === 'string'
-          ? parsed.cardPaymentUrl
-          : DEFAULT_STORE_CONFIG.cardPaymentUrl,
     };
   } catch {
     return { ...DEFAULT_STORE_CONFIG };
@@ -83,22 +73,12 @@ export async function fetchPublicStoreConfig(): Promise<StorePaymentConfig | nul
     });
     if (!res.ok) return null;
     const data = (await res.json()) as Partial<StorePaymentConfig>;
-    const validTypes: PixKeyType[] = ['cpf', 'cnpj', 'email', 'phone', 'evp'];
-    const pixKeyType =
-      data.pixKeyType && validTypes.includes(data.pixKeyType)
-        ? data.pixKeyType
-        : DEFAULT_STORE_CONFIG.pixKeyType;
-    const cardUrl =
-      typeof data.cardPaymentUrl === 'string' && isValidPaymentUrl(data.cardPaymentUrl)
-        ? data.cardPaymentUrl.trim()
-        : '';
 
     return {
-      pixKeyType,
-      pixKey:
-        typeof data.pixKey === 'string' && data.pixKey.trim()
-          ? data.pixKey.trim()
-          : DEFAULT_STORE_CONFIG.pixKey,
+      cnpj:
+        typeof data.cnpj === 'string' && data.cnpj.trim()
+          ? data.cnpj.trim()
+          : DEFAULT_STORE_CONFIG.cnpj,
       merchantName:
         typeof data.merchantName === 'string' && data.merchantName.trim()
           ? data.merchantName.trim()
@@ -111,21 +91,9 @@ export async function fetchPublicStoreConfig(): Promise<StorePaymentConfig | nul
         typeof data.whatsapp === 'string' && data.whatsapp.trim()
           ? data.whatsapp.trim()
           : DEFAULT_STORE_CONFIG.whatsapp,
-      cardPaymentUrl: cardUrl,
     };
   } catch {
     return null;
-  }
-}
-
-export function isValidPaymentUrl(url: string): boolean {
-  const trimmed = url.trim();
-  if (!trimmed) return false;
-  try {
-    const parsed = new URL(trimmed);
-    return parsed.protocol === 'https:';
-  } catch {
-    return false;
   }
 }
 
@@ -154,18 +122,4 @@ export function buildWhatsAppOrderUrl(message: string, rawPhone?: string): strin
   const digits =
     formatWhatsAppDigits(rawPhone || DEFAULT_WHATSAPP_DIGITS) || DEFAULT_WHATSAPP_DIGITS;
   return `https://wa.me/${digits}?text=${encodeURIComponent(message)}`;
-}
-
-export function formatDisplayPixKey(key: string, type: PixKeyType): string {
-  const digits = key.replace(/\D/g, '');
-  if (type === 'cnpj' && digits.length === 14) {
-    return digits.replace(
-      /^(\d{2})(\d{3})(\d{3})(\d{4})(\d{2})$/,
-      '$1.$2.$3/$4-$5'
-    );
-  }
-  if (type === 'cpf' && digits.length === 11) {
-    return digits.replace(/^(\d{3})(\d{3})(\d{3})(\d{2})$/, '$1.$2.$3-$4');
-  }
-  return key.trim();
 }

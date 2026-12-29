@@ -9,7 +9,7 @@ import AdminReviewsTab from './AdminReviewsTab';
 import AdminSummaryTab from './AdminSummaryTab';
 import AdminFlashSaleTab from './AdminFlashSaleTab';
 import type { AdminReviewsCounts } from '../types/reviews';
-import type { FlashSaleConfig } from '../types/admin';
+import type { CapybPromoConfig, FlashSaleConfig } from '../types/admin';
 
 interface AdminPanelModalProps {
   open: boolean;
@@ -21,6 +21,7 @@ interface AdminPanelModalProps {
   onAdminLogout: () => void;
   onPublicReviewsChanged?: () => void;
   onFlashSaleUpdated?: (config: FlashSaleConfig) => void;
+  onCapybPromoUpdated?: (config: CapybPromoConfig) => void;
 }
 
 const formatBRL = (value: number) =>
@@ -46,6 +47,7 @@ export default function AdminPanelModal({
   onAdminLogout,
   onPublicReviewsChanged,
   onFlashSaleUpdated,
+  onCapybPromoUpdated,
 }: AdminPanelModalProps) {
   const [setupStatus, setSetupStatus] = useState<AdminSetupStatus | null>(null);
   const [loadingSetup, setLoadingSetup] = useState(false);
@@ -661,6 +663,7 @@ export default function AdminPanelModal({
                 <AdminFlashSaleTab
                   authHeaders={authHeaders}
                   onFlashSaleUpdated={onFlashSaleUpdated}
+                  onCapybPromoUpdated={onCapybPromoUpdated}
                 />
               ) : activeTab === 'melhorenvio' ? (
                 <AdminMelhorEnvioTab authHeaders={authHeaders} />

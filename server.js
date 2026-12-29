@@ -16,7 +16,7 @@ import { WebSocket, WebSocketServer } from 'ws';
 import { db, getDatabaseMode, initDatabase } from './server/db.js';
 import { isMailerConfigured, sendPasswordResetEmail } from './server/mailer.js';
 import {
-  createCoraPixInvoice,
+  createCoraInvoice,
   getCoraInvoice,
   getCoraPublicStatus,
   isCoraConfigured,
@@ -42,8 +42,6 @@ import {
   validateAddressInput,
   verifyPassword,
 } from './server/auth.js';
-
-const VALID_PIX_KEY_TYPES = new Set(['cpf', 'cnpj', 'email', 'phone', 'evp']);
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -262,18 +260,11 @@ function isAllowedWsOrigin(req, allowedOrigins) {
 }
 
 function buildPublicStoreConfig() {
-  const rawType = String(process.env.STORE_PIX_KEY_TYPE ?? '')
-    .trim()
-    .toLowerCase();
-  const pixKeyType = VALID_PIX_KEY_TYPES.has(rawType) ? rawType : 'cnpj';
-
   return {
-    pixKeyType,
-    pixKey: (String(process.env.STORE_PIX_KEY ?? '').trim() || '66.336.797/0001-00').slice(0, 120),
+    cnpj: (String(process.env.STORE_CNPJ ?? '').trim() || '66.336.797/0001-00').slice(0, 25),
     merchantName: (String(process.env.STORE_MERCHANT_NAME ?? '').trim() || 'CABIDE BOM').slice(0, 25),
     merchantCity: (String(process.env.STORE_MERCHANT_CITY ?? '').trim() || 'SAO PAULO').slice(0, 15),
     whatsapp: (String(process.env.STORE_WHATSAPP ?? '').trim() || '5511932343284').slice(0, 25),
-    cardPaymentUrl: sanitizeHttpsUrl(process.env.STORE_CARD_PAYMENT_URL),
   };
 }
 
@@ -988,15 +979,35 @@ function estimatePackageFromOrderItems(rawItems) {
   let totalValue = 0;
   let hasWood = false;
   for (const it of validItems) {
-    const productId = it?.productId === 'madeira' ? 'madeira' : 'veludo';
+    const productId =
+      it?.productId === 'madeira'
+        ? 'madeira'
+        : it?.productId === 'capyb'
+        ? 'capyb'
+        : 'veludo';
     const kit = OFFICIAL_KIT_CATALOG[productId]?.[it?.kitId];
     const qty = Number.isInteger(Number(it?.qty)) && Number(it.qty) > 0 ? Math.min(Number(it.qty), 50) : 1;
-    const units = kit?.units ?? (Number(it?.units) > 0 ? Number(it.units) : 20);
-    const price = kit?.price ?? (Number(it?.price) > 0 ? Number(it.price) : 89.9);
+    const units = kit?.units ?? (Number(it?.units) > 0 ? Number(it.units) : 1);
+    const price = kit?.price ?? (Number(it?.price) > 0 ? Number(it.price) : 1);
     if (productId === 'madeira') hasWood = true;
     totalUnits += units * qty;
-    totalWeight += (productId === 'madeira' ? 0.14 : 0.065) * units * qty;
+    totalWeight +=
+      (productId === 'madeira' ? 0.14 : productId === 'capyb' ? 0.12 : 0.065) *
+      units *
+      qty;
     totalValue += price * qty;
+  }
+  const hasOnlyCapyb =
+    validItems.length > 0 && validItems.every((it) => it?.productId === 'capyb');
+  if (hasOnlyCapyb) {
+    return {
+      width: 16,
+      height: 10,
+      length: 20,
+      weight: Number(Math.max(0.2, Math.min(10, totalWeight + 0.1)).toFixed(2)),
+      insuranceValue: Number(Math.max(1, Math.min(50000, totalValue)).toFixed(2)),
+      quantity: 1,
+    };
   }
   const boxes = Math.max(1, Math.min(20, Math.ceil(totalUnits / (hasWood ? 24 : 50))));
   return {
@@ -1051,6 +1062,7 @@ const ORDER_CODE_RE = /^CB\d{4,6}$/;
 const PRODUCT_NAMES = {
   veludo: 'Cabide de Veludo Preto',
   madeira: 'Cabide de Madeira Natural',
+  capyb: 'Capyb',
 };
 
 // Authoritative product & kit pricing catalog (prevents client-side price tampering)
@@ -1066,6 +1078,9 @@ const OFFICIAL_KIT_CATALOG = {
     'madeira-12': { units: 12, price: 99.9, label: 'Kit 12 unidades' },
     'madeira-24': { units: 24, price: 189.9, label: 'Kit 24 unidades' },
     'madeira-50': { units: 50, price: 369.9, label: 'Kit 50 unidades' },
+  },
+  capyb: {
+    'capyb-1': { units: 1, price: 19.9, label: '1 unidade' },
   },
 };
 
@@ -1200,6 +1215,86 @@ function summarizeModerationCounts(list) {
 
 const WHATSAPP_CLICKS_KEY = 'whatsapp_clicks_v1';
 const FLASH_SALE_CONFIG_KEY = 'flash_sale_config_v1';
+const CAPYB_PROMO_KEY = 'capyb_promo_v1';
+const CAPYB_PROMO_DEFAULTS = {
+  enabled: true,
+  promoPrice: 1.0,
+  normalPrice: 19.9,
+  maxPerOrder: 1,
+  stockLimit: 50,
+};
+
+async function countPaidCapybUnits() {
+  try {
+    const orders = await db.listAllOrders();
+    let count = 0;
+    for (const ord of orders) {
+      if (ord.status !== 'paid' && ord.status !== 'delivered') continue;
+      if (!Array.isArray(ord.items)) continue;
+      for (const it of ord.items) {
+        if (it?.productId === 'capyb') {
+          count += Number.isInteger(Number(it.qty)) && Number(it.qty) > 0 ? Number(it.qty) : 0;
+        }
+      }
+    }
+    return count;
+  } catch {
+    return 0;
+  }
+}
+
+async function getNormalizedCapybPromo() {
+  let saved = null;
+  try {
+    saved = await db.getStoreSetting(CAPYB_PROMO_KEY);
+  } catch {
+    saved = null;
+  }
+  const src = saved && typeof saved === 'object' ? saved : {};
+  const enabled =
+    typeof src.enabled === 'boolean' ? src.enabled : CAPYB_PROMO_DEFAULTS.enabled;
+  const promoRaw = Number(src.promoPrice);
+  const promoPrice =
+    Number.isFinite(promoRaw) && promoRaw >= 1 && promoRaw <= 500
+      ? Number(promoRaw.toFixed(2))
+      : CAPYB_PROMO_DEFAULTS.promoPrice;
+  const normalRaw = Number(src.normalPrice);
+  const normalPrice =
+    Number.isFinite(normalRaw) && normalRaw >= promoPrice && normalRaw <= 1000
+      ? Number(normalRaw.toFixed(2))
+      : CAPYB_PROMO_DEFAULTS.normalPrice;
+  const maxRaw = Number(src.maxPerOrder);
+  const maxPerOrder =
+    Number.isInteger(maxRaw) && maxRaw >= 1 && maxRaw <= 10
+      ? maxRaw
+      : CAPYB_PROMO_DEFAULTS.maxPerOrder;
+  const stockLimit =
+    src.stockLimit === null
+      ? null
+      : Number.isInteger(Number(src.stockLimit)) && Number(src.stockLimit) >= 1
+      ? Math.min(10000, Number(src.stockLimit))
+      : CAPYB_PROMO_DEFAULTS.stockLimit;
+
+  const soldCount = await countPaidCapybUnits();
+  const remainingStock =
+    stockLimit === null ? null : Math.max(0, stockLimit - soldCount);
+  const soldOut = stockLimit !== null && remainingStock === 0;
+  const active = enabled && !soldOut;
+
+  return {
+    enabled,
+    active,
+    soldOut,
+    promoPrice,
+    normalPrice,
+    maxPerOrder,
+    stockLimit,
+    soldCount,
+    remainingStock,
+    updatedAt: typeof src.updatedAt === 'string' ? src.updatedAt : null,
+  };
+}
+
 const CORA_PAYMENTS_KEY = 'cora_payments_v1';
 const CORA_WEBHOOK_EVENTS_KEY = 'cora_webhook_events_v1';
 const MAX_STORED_CORA_WEBHOOK_EVENTS = 1000;
@@ -1291,6 +1386,7 @@ async function verifyAndSyncCoraOrder(orderCode, { expectedInvoiceId = null } = 
     rawStatus: invoice.status,
     lastCheckedAt: nowIso,
     emv: payment.emv || invoice.emv || null,
+    bankSlip: payment.bankSlip || invoice.bankSlip || null,
   };
 
   if (invoice.status === 'PAID') {
@@ -1317,6 +1413,16 @@ async function verifyAndSyncCoraOrder(orderCode, { expectedInvoiceId = null } = 
     updatedPayment.verificationError = null;
     await saveCoraPaymentRecord(order.code, updatedPayment);
     const updatedOrder = await db.updateOrderStatus(order.code, 'paid');
+    console.log(
+      '[CORA_PAYMENT_CONFIRMED]',
+      JSON.stringify({
+        orderCode: order.code,
+        invoiceId: payment.coraInvoiceId,
+        paymentMethod: payment.paymentMethod || 'PIX',
+        amountCents: invoice.totalAmountCents,
+        env: payment.env,
+      })
+    );
     return {
       ok: true,
       alreadyPaid: false,
@@ -2734,6 +2840,8 @@ async function startServer() {
       activeFlash = normalizeFlashSaleState(null, Date.now());
     }
 
+    const capybPromo = await getNormalizedCapybPromo();
+
     const resolveAuthoritativeKitPrice = (prodId, kId, basePrice) => {
       if (prodId === 'veludo' && kId === 'veludo-20') {
         return activeFlash.active
@@ -2745,13 +2853,18 @@ async function startServer() {
           ? activeFlash.madeiraPrice
           : activeFlash.madeiraNormalPrice;
       }
+      if (prodId === 'capyb' && kId === 'capyb-1') {
+        return capybPromo.active
+          ? capybPromo.promoPrice
+          : capybPromo.normalPrice;
+      }
       return basePrice;
     };
 
     const items = [];
     for (const item of rawItems) {
       const productId = item?.productId;
-      if (productId !== 'veludo' && productId !== 'madeira') {
+      if (productId !== 'veludo' && productId !== 'madeira' && productId !== 'capyb') {
         res.status(400).json({ error: 'Produto inválido no pedido.' });
         return;
       }
@@ -2765,6 +2878,35 @@ async function startServer() {
       if (!Number.isInteger(qty) || qty <= 0 || qty > 50) {
         res.status(400).json({ error: 'Quantidade inválida no pedido.' });
         return;
+      }
+      if (productId === 'capyb') {
+        if (!capybPromo.enabled) {
+          res.status(400).json({
+            error: 'A promoção Capyb está encerrada no momento.',
+          });
+          return;
+        }
+        if (capybPromo.soldOut) {
+          res.status(409).json({
+            error: 'O estoque promocional do Capyb esgotou.',
+          });
+          return;
+        }
+        if (qty > capybPromo.maxPerOrder) {
+          res.status(400).json({
+            error: `Limite de ${capybPromo.maxPerOrder} unidade(s) do Capyb por pedido.`,
+          });
+          return;
+        }
+        if (
+          capybPromo.remainingStock !== null &&
+          qty > capybPromo.remainingStock
+        ) {
+          res.status(409).json({
+            error: `Restam apenas ${capybPromo.remainingStock} unidade(s) promocionais do Capyb.`,
+          });
+          return;
+        }
       }
       const authoritativePrice = resolveAuthoritativeKitPrice(
         productId,
@@ -2833,28 +2975,46 @@ async function startServer() {
         }
       }
 
+      const paymentMethod = String(req.body?.paymentMethod || 'PIX').trim().toUpperCase();
+      if (paymentMethod !== 'PIX' && paymentMethod !== 'BANK_SLIP') {
+        res.status(400).json({
+          error: 'Forma de pagamento inválida. Escolha Pix ou Boleto bancário.',
+        });
+        return;
+      }
+
       const coraStatus = getCoraPublicStatus();
-      if (coraStatus.configured) {
-        const docDigits = normalizeDocumentDigits(recipientSnapshot?.document);
-        if (docDigits.length !== 11 && docDigits.length !== 14) {
-          res.status(400).json({
-            error: 'Informe um CPF (11 dígitos) ou CNPJ (14 dígitos) válido para emitir a cobrança Pix na Cora.',
-          });
-          return;
-        }
-        const zipDigits = normalizeCep(recipientSnapshot?.postalCode);
-        if (
-          zipDigits.length !== 8 ||
-          !recipientSnapshot?.address ||
-          !recipientSnapshot?.number ||
-          !recipientSnapshot?.district ||
-          !recipientSnapshot?.city
-        ) {
-          res.status(400).json({
-            error: 'Preencha endereço completo (CEP, rua, número, bairro e cidade) para emitir a cobrança Pix.',
-          });
-          return;
-        }
+      if (!coraStatus.configured) {
+        res.status(503).json({
+          error:
+            'O pagamento online (Pix e Boleto via Banco Cora) está temporariamente indisponível porque as credenciais do servidor ainda não estão configuradas. Por favor, tente novamente mais tarde ou finalize pelo WhatsApp.',
+        });
+        return;
+      }
+
+      const docDigits = normalizeDocumentDigits(recipientSnapshot?.document);
+      if (docDigits.length !== 11 && docDigits.length !== 14) {
+        res.status(400).json({
+          error:
+            paymentMethod === 'BANK_SLIP'
+              ? 'Informe um CPF (11 dígitos) ou CNPJ (14 dígitos) válido para emitir o boleto na Cora.'
+              : 'Informe um CPF (11 dígitos) ou CNPJ (14 dígitos) válido para emitir a cobrança Pix na Cora.',
+        });
+        return;
+      }
+      const zipDigits = normalizeCep(recipientSnapshot?.postalCode);
+      if (
+        zipDigits.length !== 8 ||
+        !recipientSnapshot?.address ||
+        !recipientSnapshot?.number ||
+        !recipientSnapshot?.district ||
+        !recipientSnapshot?.city
+      ) {
+        res.status(400).json({
+          error:
+            'Preencha endereço completo (CEP, rua, número, bairro e cidade) para emitir a cobrança na Cora.',
+        });
+        return;
       }
 
       const created = await db.createOrder({
@@ -2874,45 +3034,34 @@ async function startServer() {
       }
 
       const orderSummary = await buildOrderSummaryAsync(created);
-      if (!coraStatus.configured) {
-        res.status(201).json({
-          order: orderSummary,
-          payment: {
-            provider: 'cora',
-            configured: false,
-            env: coraStatus.env,
-            status: 'awaiting_payment',
-            message:
-              'A cobrança Pix dinâmica da Cora ainda aguarda configuração das credenciais e certificados no servidor.',
-          },
-        });
-        return;
-      }
 
       try {
         const amountCents = Math.round(computedTotal * 100);
-        const invoice = await createCoraPixInvoice({
+        const invoice = await createCoraInvoice({
           orderCode: code,
           amountCents,
           customer: recipientSnapshot,
           items,
+          paymentMethod,
         });
 
         await saveCoraPaymentRecord(code, {
           provider: 'cora',
           env: invoice.env,
+          paymentMethod: invoice.paymentMethod,
           coraInvoiceId: invoice.invoiceId,
           status: 'awaiting_payment',
           rawStatus: invoice.rawStatus,
           amountCents: invoice.totalAmountCents,
           emv: invoice.emv,
+          bankSlip: invoice.bankSlip,
           dueDate: invoice.dueDate,
           createdAt: new Date().toISOString(),
           lastCheckedAt: new Date().toISOString(),
           paidAt: null,
         });
 
-        if (!invoice.emv) {
+        if (invoice.paymentMethod === 'PIX' && !invoice.emv) {
           res.status(502).json({
             error:
               'A Cora criou a cobrança, mas não retornou o código Pix Copia e Cola. Confirme se há uma chave Pix cadastrada na conta Cora.',
@@ -2921,30 +3070,59 @@ async function startServer() {
           return;
         }
 
+        if (
+          invoice.paymentMethod === 'BANK_SLIP' &&
+          !invoice.bankSlip?.digitable &&
+          !invoice.bankSlip?.barcode &&
+          !invoice.bankSlip?.url
+        ) {
+          res.status(502).json({
+            error:
+              'A Cora criou a cobrança, mas não retornou os dados do boleto bancário. Tente novamente ou escolha Pix.',
+            orderCode: code,
+          });
+          return;
+        }
+
+        console.log(
+          '[CORA_CHARGE_CREATED]',
+          JSON.stringify({
+            orderCode: code,
+            invoiceId: invoice.invoiceId,
+            paymentMethod: invoice.paymentMethod,
+            amountCents: invoice.totalAmountCents,
+            env: invoice.env,
+            status: invoice.rawStatus,
+          })
+        );
+
         res.status(201).json({
           order: orderSummary,
           payment: {
             provider: 'cora',
             configured: true,
             env: invoice.env,
+            paymentMethod: invoice.paymentMethod,
             status: 'awaiting_payment',
             invoiceId: invoice.invoiceId,
             pixEmv: invoice.emv,
+            bankSlip: invoice.bankSlip,
             dueDate: invoice.dueDate,
           },
         });
       } catch (coraErr) {
-        console.error('Cora create Pix invoice failed:', coraErr?.code || coraErr?.message || coraErr);
+        console.error('Cora create invoice failed:', coraErr?.code || coraErr?.message || coraErr);
         const httpStatus =
           coraErr?.code === 'CORA_INVALID_DOCUMENT' ||
           coraErr?.code === 'CORA_INVALID_ADDRESS' ||
-          coraErr?.code === 'CORA_INVALID_AMOUNT'
+          coraErr?.code === 'CORA_INVALID_AMOUNT' ||
+          coraErr?.code === 'CORA_INVALID_PAYMENT_METHOD'
             ? 400
             : 502;
         res.status(httpStatus).json({
           error:
             coraErr?.message ||
-            'Não foi possível gerar a cobrança Pix na Cora no momento.',
+            'Não foi possível gerar a cobrança na Cora no momento. Tente novamente em instantes.',
           orderCode: code,
         });
       }
@@ -3001,8 +3179,11 @@ async function startServer() {
         provider: 'cora',
         configured: coraStatus.configured,
         env: payment?.env || coraStatus.env,
+        paymentMethod: payment?.paymentMethod || 'PIX',
         invoiceId: payment?.coraInvoiceId || null,
         pixEmv: normalizedStatus === 'awaiting_payment' ? payment?.emv || null : null,
+        bankSlip:
+          normalizedStatus === 'awaiting_payment' ? payment?.bankSlip || null : null,
         dueDate: payment?.dueDate || null,
       });
     } catch (err) {
@@ -3588,6 +3769,93 @@ async function startServer() {
     }
   });
 
+  // Capyb R$ 1,00 promotional item routes (public read + admin management)
+  app.get('/api/capyb-promo', async (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    try {
+      res.json(await getNormalizedCapybPromo());
+    } catch (err) {
+      console.error('Get Capyb promo error:', err?.message || err);
+      res.status(500).json({ error: 'Não foi possível carregar a promoção.' });
+    }
+  });
+
+  app.get('/api/admin/capyb-promo', requireAdmin, async (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    try {
+      res.json(await getNormalizedCapybPromo());
+    } catch (err) {
+      console.error('Admin get Capyb promo error:', err?.message || err);
+      res.status(500).json({ error: 'Não foi possível carregar a promoção Capyb.' });
+    }
+  });
+
+  app.put('/api/admin/capyb-promo', requireAdmin, writeRateLimiter, async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const enabled = Boolean(req.body?.enabled);
+    const promoCheck = parseOfferPrice(
+      req.body?.promoPrice,
+      CAPYB_PROMO_DEFAULTS.promoPrice,
+      500
+    );
+    const normalCheck = parseOfferPrice(
+      req.body?.normalPrice,
+      CAPYB_PROMO_DEFAULTS.normalPrice,
+      1000
+    );
+    if (!promoCheck.ok || promoCheck.value < 1) {
+      res.status(400).json({
+        error: 'Informe um preço promocional válido para o Capyb (mínimo R$ 1,00).',
+      });
+      return;
+    }
+    if (!normalCheck.ok || normalCheck.value < promoCheck.value) {
+      res.status(400).json({
+        error: 'O preço normal deve ser igual ou maior que o preço promocional.',
+      });
+      return;
+    }
+    const maxPerOrderRaw = Number(req.body?.maxPerOrder ?? CAPYB_PROMO_DEFAULTS.maxPerOrder);
+    if (!Number.isInteger(maxPerOrderRaw) || maxPerOrderRaw < 1 || maxPerOrderRaw > 10) {
+      res.status(400).json({
+        error: 'Informe um limite por pedido entre 1 e 10.',
+      });
+      return;
+    }
+    let stockLimit = null;
+    if (
+      req.body?.stockLimit !== null &&
+      req.body?.stockLimit !== undefined &&
+      String(req.body.stockLimit).trim() !== ''
+    ) {
+      const parsedLimit = Number(req.body.stockLimit);
+      if (!Number.isInteger(parsedLimit) || parsedLimit < 1 || parsedLimit > 10000) {
+        res.status(400).json({
+          error: 'Informe um estoque promocional válido (1 a 10.000) ou deixe em branco para ilimitado.',
+        });
+        return;
+      }
+      stockLimit = parsedLimit;
+    }
+
+    try {
+      const record = {
+        enabled,
+        promoPrice: promoCheck.value,
+        normalPrice: normalCheck.value,
+        maxPerOrder: maxPerOrderRaw,
+        stockLimit,
+        updatedAt: new Date().toISOString(),
+      };
+      await db.setStoreSetting(CAPYB_PROMO_KEY, record);
+      auditAdminAction('capyb_promo_update', req, `enabled=${enabled}&price=${promoCheck.value}`);
+      res.json(await getNormalizedCapybPromo());
+    } catch (err) {
+      console.error('Admin update Capyb promo error:', err?.message || err);
+      res.status(500).json({ error: 'Não foi possível salvar a promoção Capyb.' });
+    }
+  });
+
   // Melhor Envio OAuth2 routes (credentials & tokens strictly server-side)
   const meCookieBase = {
     httpOnly: true,
@@ -3867,6 +4135,7 @@ async function startServer() {
       const shippingMap = await db.listOrderShippingDetailsByCodes(
         recent.map((o) => o.code)
       );
+      const coraPaymentsMap = await loadCoraPaymentsMap();
       const customerIds = Array.from(
         new Set(recent.map((o) => o.customerId).filter(Boolean))
       );
@@ -3882,6 +4151,7 @@ async function startServer() {
 
       const orders = recent.map((ord) => {
         const savedRecipient = shippingMap.get(ord.code) || null;
+        const coraRec = coraPaymentsMap[ord.code] || null;
         const customer = ord.customerId ? customerMap.get(ord.customerId) : null;
         const custAddrs = ord.customerId ? addrMap.get(ord.customerId) || [] : [];
         const defAddr = custAddrs.find((a) => a.isDefault) || custAddrs[0] || null;
@@ -3918,6 +4188,8 @@ async function startServer() {
           status: ord.status || 'awaiting_payment',
           deliveryStatus: ord.deliveryStatus || 'pending',
           createdAt: ord.createdAt,
+          coraInvoiceId: coraRec?.coraInvoiceId || null,
+          paymentMethod: coraRec?.paymentMethod || null,
           recipient,
           packageEstimate: estimatePackageFromOrderItems(ord.items),
         };

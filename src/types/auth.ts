@@ -97,6 +97,8 @@ export interface AdminOrderRow {
   status: string;
   deliveryStatus: 'pending' | 'received';
   createdAt: string;
+  coraInvoiceId?: string | null;
+  paymentMethod?: string | null;
   recipient: MelhorEnvioSender;
   packageEstimate: AdminOrderPackageEstimate;
 }

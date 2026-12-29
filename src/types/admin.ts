@@ -26,3 +26,17 @@ export interface FlashSaleConfig {
   updatedAt: string | null;
   serverTime?: string;
 }
+
+export interface CapybPromoConfig {
+  enabled: boolean;
+  active: boolean;
+  soldOut: boolean;
+  promoPrice: number;
+  normalPrice: number;
+  maxPerOrder: number;
+  stockLimit: number | null;
+  soldCount: number;
+  remainingStock: number | null;
+  updatedAt: string | null;
+}
+
