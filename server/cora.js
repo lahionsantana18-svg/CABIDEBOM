@@ -478,6 +478,83 @@ function extractPixEmv(rawInvoice) {
     : null;
 }
 
+function maskCoraTextField(val) {
+  if (val === null || val === undefined) return val;
+  const s = String(val);
+  if (!s) return '';
+  return `<redacted len=${s.length}>`;
+}
+
+function maskCoraEmail(val) {
+  const s = String(val ?? '').trim();
+  if (!s) return '';
+  const at = s.indexOf('@');
+  if (at <= 0 || at === s.length - 1) return `<invalid_email len=${s.length}>`;
+  return `${s.slice(0, Math.min(2, at))}***@${s.slice(at + 1)}`;
+}
+
+function maskCoraPayloadForLog(payload) {
+  const addr = payload?.customer?.address;
+  const doc = payload?.customer?.document;
+  const docStr = String(doc?.identity ?? '');
+  const zipStr = String(addr?.zip_code ?? '');
+  return {
+    code: payload?.code,
+    payment_forms: payload?.payment_forms,
+    customer: {
+      name: maskCoraTextField(payload?.customer?.name),
+      email: maskCoraEmail(payload?.customer?.email),
+      document: {
+        type: doc?.type,
+        identity: docStr
+          ? `<digits len=${docStr.length} numeric=${/^\d+$/.test(docStr)}>`
+          : '',
+      },
+      ...(addr
+        ? {
+            address: {
+              street: maskCoraTextField(addr.street),
+              number: maskCoraTextField(addr.number),
+              district: maskCoraTextField(addr.district),
+              city: addr.city,
+              state: addr.state,
+              zip_code: zipStr
+                ? `<digits len=${zipStr.length} numeric=${/^\d+$/.test(zipStr)}>`
+                : '',
+              ...(Object.prototype.hasOwnProperty.call(addr, 'complement')
+                ? { complement: maskCoraTextField(addr.complement) }
+                : {}),
+            },
+          }
+        : {}),
+    },
+    services: Array.isArray(payload?.services)
+      ? payload.services.map((s) => ({
+          name: s?.name,
+          description: s?.description,
+          amount: s?.amount,
+        }))
+      : payload?.services,
+    payment_terms: payload?.payment_terms,
+  };
+}
+
+function formatCoraErrorDetails(json) {
+  const list = Array.isArray(json?.errors) ? json.errors : [];
+  return list
+    .map((item) => {
+      if (typeof item === 'string') return item.trim();
+      if (!item || typeof item !== 'object') return '';
+      const field = item.field || item.id || item.path || item.property || item.parameter || '';
+      const msg = item.message || item.detail || item.description || item.code || '';
+      if (field && msg) return `${field}: ${msg}`;
+      return String(msg || field).trim();
+    })
+    .filter(Boolean);
+}
+
+const SIMPLE_EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+
 export async function createCoraInvoice({
   orderCode,
   amountCents,
@@ -491,7 +568,7 @@ export async function createCoraInvoice({
 
   const integerCents = Math.round(Number(amountCents));
   if (!Number.isSafeInteger(integerCents) || integerCents < 100) {
-    const err = new Error('Valor inválido para cobrança Pix na Cora.');
+    const err = new Error('Valor inválido para cobrança na Cora (mínimo R$ 1,00).');
     err.code = 'CORA_INVALID_AMOUNT';
     throw err;
   }
@@ -505,9 +582,36 @@ export async function createCoraInvoice({
   const docType = docDigits.length === 14 ? 'CNPJ' : 'CPF';
 
   const zipDigits = onlyDigits(customer?.postalCode);
-  if (zipDigits.length !== 8) {
-    const err = new Error('CEP de entrega inválido para emissão da cobrança Pix.');
+  const cleanStreet = sanitizeCoraText(customer?.address || '', 60);
+  const cleanNumber = sanitizeCoraText(customer?.number || 'S/N', 20);
+  const cleanDistrict = sanitizeCoraText(customer?.district || '', 40);
+  const cleanCity = sanitizeCoraText(customer?.city || '', 40);
+  const cleanState = sanitizeCoraText(customer?.stateAbbr || 'SP', 2).toUpperCase();
+  const cleanComplement = sanitizeCoraText(customer?.complement || '', 40);
+
+  if (
+    zipDigits.length !== 8 ||
+    !cleanStreet ||
+    !cleanDistrict ||
+    !cleanCity ||
+    !/^[A-Z]{2}$/.test(cleanState)
+  ) {
+    const err = new Error(
+      'Preencha endereço completo (CEP, rua, número, bairro, cidade e UF) para emitir a cobrança na Cora.'
+    );
     err.code = 'CORA_INVALID_ADDRESS';
+    throw err;
+  }
+
+  const rawEmail = sanitizeCoraText(customer?.email || '', 80);
+  const cleanEmail = rawEmail
+    ? SIMPLE_EMAIL_RE.test(rawEmail)
+      ? rawEmail
+      : ''
+    : 'cliente@cabidebom.com.br';
+  if (!cleanEmail) {
+    const err = new Error('Informe um e-mail válido para emitir a cobrança na Cora.');
+    err.code = 'CORA_INVALID_EMAIL';
     throw err;
   }
 
@@ -546,6 +650,7 @@ export async function createCoraInvoice({
     throw err;
   }
 
+  const todaySp = getSaoPauloDateString(0);
   const finalDueDate =
     typeof dueDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(dueDate)
       ? dueDate
@@ -553,30 +658,36 @@ export async function createCoraInvoice({
       ? addBusinessDaysSaoPaulo(cfg.boletoDueBusinessDays)
       : getSaoPauloDateString(cfg.pixDueDays);
 
+  if (finalDueDate < todaySp) {
+    const err = new Error('A data de vencimento da cobrança Cora não pode estar no passado.');
+    err.code = 'CORA_INVALID_DUE_DATE';
+    throw err;
+  }
+
   const paymentForms =
     methodNormalized === 'BANK_SLIP' ? ['BANK_SLIP', 'PIX'] : ['PIX'];
+
+  const addressPayload = {
+    street: cleanStreet,
+    number: cleanNumber,
+    district: cleanDistrict,
+    city: cleanCity,
+    state: cleanState,
+    zip_code: zipDigits,
+    ...(cleanComplement ? { complement: cleanComplement } : {}),
+  };
 
   const payload = {
     code: String(orderCode),
     payment_forms: paymentForms,
     customer: {
       name: sanitizeCoraText(customer?.name || 'Cliente CABIDE BOM', 60),
-      email: sanitizeCoraText(customer?.email || 'cliente@cabidebom.com.br', 80),
+      email: cleanEmail,
       document: {
         identity: docDigits,
         type: docType,
       },
-      address: {
-        street: sanitizeCoraText(customer?.address || '', 60),
-        number: sanitizeCoraText(customer?.number || 'S/N', 20),
-        district: sanitizeCoraText(customer?.district || '', 40),
-        city: sanitizeCoraText(customer?.city || '', 40),
-        state: sanitizeCoraText(customer?.stateAbbr || 'SP', 2).toUpperCase(),
-        zip_code: zipDigits,
-        ...(customer?.complement
-          ? { complement: sanitizeCoraText(customer.complement, 40) }
-          : {}),
-      },
+      address: addressPayload,
     },
     services,
     payment_terms: {
@@ -609,17 +720,44 @@ export async function createCoraInvoice({
   }
 
   if (!resp.ok || !resp.json?.id) {
-    const apiErrMsg =
-      resp.json?.message ||
-      (Array.isArray(resp.json?.errors) && resp.json.errors[0]?.message) ||
-      `HTTP ${resp.status}`;
+    const fieldErrors = formatCoraErrorDetails(resp.json);
+    const rawResponseBody = resp.json ?? (resp.text ? resp.text.slice(0, 2000) : null);
+    console.error(
+      '[CORA_API_ERROR]',
+      JSON.stringify({
+        endpoint: `POST ${cfg.baseUrl}/v2/invoices`,
+        env: cfg.env,
+        paymentMethod: methodNormalized,
+        orderCode: String(orderCode),
+        httpStatus: resp.status,
+        requestPayload: maskCoraPayloadForLog(payload),
+        responseBody: rawResponseBody,
+      })
+    );
+
+    const baseErrMsg =
+      resp.json?.message || fieldErrors[0] || `HTTP ${resp.status}`;
+    const detailsSuffix =
+      fieldErrors.length > 0 ? ` [${fieldErrors.join('; ')}]` : '';
+    const joinedErrText = `${baseErrMsg} ${fieldErrors.join(' ')}`.toLowerCase();
+    const looksLikeMinAmount =
+      integerCents < 500 &&
+      (joinedErrText.includes('amount') ||
+        joinedErrText.includes('500') ||
+        joinedErrText.includes('minim') ||
+        joinedErrText.includes('valor'));
+    const minAmountHint = looksLikeMinAmount
+      ? ' A API da Cora exige valor mínimo de R$ 5,00 (500 centavos) para emissão de cobranças.'
+      : '';
+
     const err = new Error(
       methodNormalized === 'BANK_SLIP'
-        ? `Cora recusou a emissão do boleto (${apiErrMsg}).`
-        : `Cora recusou a criação da cobrança Pix (${apiErrMsg}).`
+        ? `Cora recusou a emissão do boleto (${baseErrMsg}${detailsSuffix}).${minAmountHint}`
+        : `Cora recusou a criação da cobrança Pix (${baseErrMsg}${detailsSuffix}).${minAmountHint}`
     );
     err.code = 'CORA_CREATE_FAILED';
     err.httpStatus = resp.status;
+    err.coraErrors = fieldErrors;
     throw err;
   }
 

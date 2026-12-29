@@ -3658,10 +3658,24 @@ async function startServer() {
           },
         });
       } catch (coraErr) {
-        console.error('Cora create invoice failed:', coraErr?.code || coraErr?.message || coraErr);
+        console.error(
+          'Cora create invoice failed:',
+          JSON.stringify({
+            orderCode: code,
+            paymentMethod,
+            code: coraErr?.code || 'CORA_ERROR',
+            httpStatus: coraErr?.httpStatus ?? null,
+            message: coraErr?.message || String(coraErr),
+            coraErrors: Array.isArray(coraErr?.coraErrors)
+              ? coraErr.coraErrors
+              : [],
+          })
+        );
         const httpStatus =
           coraErr?.code === 'CORA_INVALID_DOCUMENT' ||
           coraErr?.code === 'CORA_INVALID_ADDRESS' ||
+          coraErr?.code === 'CORA_INVALID_EMAIL' ||
+          coraErr?.code === 'CORA_INVALID_DUE_DATE' ||
           coraErr?.code === 'CORA_INVALID_AMOUNT' ||
           coraErr?.code === 'CORA_INVALID_PAYMENT_METHOD'
             ? 400
