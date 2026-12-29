@@ -5404,6 +5404,48 @@ a {
   font-size: 12px;
 }
 
+.cancel-order-modal {
+  max-width: 480px;
+}
+
+.cancel-result-box {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px;
+  border-radius: 12px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+}
+
+.cancel-result-title {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.cancel-error-box {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.cancel-admin-alert {
+  padding: 12px 14px;
+  border-radius: 10px;
+  border: 1px solid #d97706;
+  background: rgba(217, 119, 6, 0.1);
+  color: var(--text-primary);
+  font-size: 13px;
+}
+
+.status-tag.is-warn {
+  border-color: #d97706;
+  color: #b45309;
+  background: rgba(217, 119, 6, 0.12);
+}
+
 @media (max-width: 680px) {
   .capyb-promo-card {
     grid-template-columns: 1fr;

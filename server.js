@@ -16,6 +16,7 @@ import { WebSocket, WebSocketServer } from 'ws';
 import { db, getDatabaseMode, initDatabase } from './server/db.js';
 import { isMailerConfigured, sendPasswordResetEmail } from './server/mailer.js';
 import {
+  cancelCoraInvoice,
   createCoraInvoice,
   getCoraInvoice,
   getCoraPublicStatus,
@@ -3752,6 +3753,426 @@ async function startServer() {
       res.status(500).json({ error: 'Erro ao consultar status do pagamento.' });
     }
   });
+
+  // Self-service order cancellation (no login required: order code + purchase email or phone)
+  const ORDER_CANCELLATIONS_KEY = 'order_cancellations_v1';
+  const ORDER_SHIPPED_FLAGS_KEY = 'order_shipped_flags_v1';
+  const SHIPPED_LABEL_STATUSES = new Set([
+    'paid',
+    'generated',
+    'posted',
+    'released',
+    'delivered',
+  ]);
+
+  async function loadJsonObjectSetting(key) {
+    try {
+      const raw = await db.getStoreSetting(key);
+      return raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+    } catch {
+      return {};
+    }
+  }
+
+  function normalizePhoneForMatch(raw) {
+    let digits = String(raw ?? '').replace(/\D/g, '');
+    if ((digits.length === 12 || digits.length === 13) && digits.startsWith('55')) {
+      digits = digits.slice(2);
+    }
+    return digits.length >= 10 && digits.length <= 11 ? digits : '';
+  }
+
+  function safeStringEquals(a, b) {
+    const ba = Buffer.from(String(a ?? ''), 'utf8');
+    const bb = Buffer.from(String(b ?? ''), 'utf8');
+    if (ba.length === 0 || ba.length !== bb.length) return false;
+    return crypto.timingSafeEqual(ba, bb);
+  }
+
+  function verifyOrderContactMatch(rawContact, savedRecipient, customer) {
+    const trimmed = String(rawContact ?? '').trim();
+    if (!trimmed) return { matched: false, contactType: 'email' };
+
+    if (trimmed.includes('@')) {
+      const candidate = trimmed.toLowerCase();
+      const recEmail = String(savedRecipient?.email ?? '').trim().toLowerCase();
+      const custEmail = String(customer?.email ?? '').trim().toLowerCase();
+      const matched =
+        (recEmail && safeStringEquals(candidate, recEmail)) ||
+        (custEmail && safeStringEquals(candidate, custEmail));
+      return { matched: Boolean(matched), contactType: 'email' };
+    }
+
+    const candidatePhone = normalizePhoneForMatch(trimmed);
+    if (!candidatePhone) return { matched: false, contactType: 'phone' };
+    const recPhone = normalizePhoneForMatch(savedRecipient?.phone);
+    const custPhoneRaw = normalizePhoneForMatch(customer?.phoneRaw);
+    const custPhone = normalizePhoneForMatch(customer?.phone);
+    const matched =
+      (recPhone && safeStringEquals(candidatePhone, recPhone)) ||
+      (custPhoneRaw && safeStringEquals(candidatePhone, custPhoneRaw)) ||
+      (custPhone && safeStringEquals(candidatePhone, custPhone));
+    return { matched: Boolean(matched), contactType: 'phone' };
+  }
+
+  function computeOrderShippedState(order, shippedFlagsMap, shipmentsList) {
+    const flag = shippedFlagsMap?.[order.code] || null;
+    const shippedByLabel =
+      Array.isArray(shipmentsList) &&
+      shipmentsList.some(
+        (sh) =>
+          sh?.orderCode === order.code &&
+          SHIPPED_LABEL_STATUSES.has(String(sh?.status || '').toLowerCase())
+      );
+    const shippedByDelivery =
+      order.deliveryStatus === 'received' || order.status === 'delivered';
+    const shippedByAdmin = Boolean(flag?.shipped);
+    return {
+      shipped: shippedByAdmin || shippedByLabel || shippedByDelivery,
+      shippedAt: flag?.shippedAt || null,
+      shippedByLabel,
+    };
+  }
+
+  function buildStoreWhatsAppSupportUrl(orderCode) {
+    const digits = (String(process.env.STORE_WHATSAPP ?? '').trim() || '5511932343284').replace(/\D/g, '');
+    const msg = encodeURIComponent(
+      `Olá! Preciso de ajuda com o cancelamento do pedido #${orderCode}.`
+    );
+    return `https://wa.me/${digits}?text=${msg}`;
+  }
+
+  app.post('/api/orders/cancel-request', writeRateLimiter, async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    if (!isAllowedMutationOrigin(req, allowedOrigins)) {
+      res.status(403).json({ error: 'Origem não autorizada.' });
+      return;
+    }
+
+    const code = normalizeOrderCode(req.body?.orderCode);
+    const rawContact = String(req.body?.contact ?? '').trim().slice(0, 160);
+    const reason = sanitizeText(req.body?.reason ?? '', 300);
+
+    const genericMismatchError =
+      'Não encontramos um pedido com esse número e esse e-mail ou telefone. Confira os dados da compra e tente novamente.';
+
+    if (!code || !rawContact) {
+      res.status(403).json({ error: genericMismatchError });
+      return;
+    }
+
+    try {
+      const order = await db.findOrderByCode(code);
+      if (!order) {
+        res.status(403).json({ error: genericMismatchError });
+        return;
+      }
+
+      const savedRecipient = await db.getOrderShippingDetails(code);
+      const customer = order.customerId
+        ? await db.findCustomerById(order.customerId)
+        : null;
+      const { matched, contactType } = verifyOrderContactMatch(
+        rawContact,
+        savedRecipient,
+        customer
+      );
+      if (!matched) {
+        res.status(403).json({ error: genericMismatchError });
+        return;
+      }
+
+      const [cancellationsMap, shippedFlagsMap, shipmentsRaw, coraMap] =
+        await Promise.all([
+          loadJsonObjectSetting(ORDER_CANCELLATIONS_KEY),
+          loadJsonObjectSetting(ORDER_SHIPPED_FLAGS_KEY),
+          loadJsonObjectSetting('melhorenvio_shipments'),
+          loadCoraPaymentsMap(),
+        ]);
+      const shipmentsList = Array.isArray(shipmentsRaw?.items)
+        ? shipmentsRaw.items
+        : [];
+      const existingCancel = cancellationsMap[code] || null;
+      const shippedInfo = computeOrderShippedState(
+        order,
+        shippedFlagsMap,
+        shipmentsList
+      );
+
+      // Already cancelled or cancellation already registered (idempotent)
+      if (order.status === 'cancelled' || existingCancel?.status === 'cancelled' || existingCancel?.status === 'resolved') {
+        res.json({
+          ok: true,
+          outcome: 'already_cancelled',
+          orderCode: code,
+          status: 'cancelled',
+          message: 'Seu pedido já foi cancelado.',
+        });
+        return;
+      }
+      if (existingCancel?.status === 'refund_pending') {
+        res.json({
+          ok: true,
+          outcome: 'refund_pending',
+          orderCode: code,
+          status: order.status || 'paid',
+          message:
+            'Recebemos seu pedido de cancelamento e entraremos em contato para combinar o reembolso manualmente.',
+        });
+        return;
+      }
+
+      // Block self-service cancellation once the order has been shipped or delivered
+      if (shippedInfo.shipped) {
+        res.status(409).json({
+          code: 'ALREADY_SHIPPED',
+          error:
+            'Este pedido já foi enviado e não pode mais ser cancelado por aqui. Entre em contato conosco pelo WhatsApp para receber ajuda.',
+          whatsappUrl: buildStoreWhatsAppSupportUrl(code),
+        });
+        return;
+      }
+
+      const nowIso = new Date().toISOString();
+      const coraRec = coraMap[code] || null;
+
+      // Paid order: NEVER refund automatically — register request and alert Admin
+      if (order.status === 'paid') {
+        cancellationsMap[code] = {
+          status: 'refund_pending',
+          requestedAt: nowIso,
+          resolvedAt: null,
+          reason,
+          contactType,
+          wasPaid: true,
+          needsManualRefund: true,
+          needsAdminAttention: true,
+          coraCancelled: false,
+          coraCancelError: null,
+        };
+        await db.setStoreSetting(ORDER_CANCELLATIONS_KEY, cancellationsMap);
+        console.log(
+          '[ORDER_CANCEL_REQUESTED_PAID]',
+          JSON.stringify({ orderCode: code, coraInvoiceId: coraRec?.coraInvoiceId || null })
+        );
+        res.json({
+          ok: true,
+          outcome: 'refund_pending',
+          orderCode: code,
+          status: 'paid',
+          message:
+            'Recebemos seu pedido de cancelamento e entraremos em contato para realizar o reembolso manualmente.',
+        });
+        return;
+      }
+
+      // Unpaid order: try to cancel Cora invoice if present, then mark order as cancelled
+      let coraCancelled = false;
+      let coraCancelError = null;
+
+      if (coraRec?.coraInvoiceId) {
+        const coraResult = await cancelCoraInvoice(coraRec.coraInvoiceId);
+        if (coraResult.alreadyPaid) {
+          // Race condition safeguard: Cora reports invoice was already paid
+          await db.updateOrderStatus(code, 'paid');
+          cancellationsMap[code] = {
+            status: 'refund_pending',
+            requestedAt: nowIso,
+            resolvedAt: null,
+            reason,
+            contactType,
+            wasPaid: true,
+            needsManualRefund: true,
+            needsAdminAttention: true,
+            coraCancelled: false,
+            coraCancelError: null,
+          };
+          await db.setStoreSetting(ORDER_CANCELLATIONS_KEY, cancellationsMap);
+          res.json({
+            ok: true,
+            outcome: 'refund_pending',
+            orderCode: code,
+            status: 'paid',
+            message:
+              'Recebemos seu pedido de cancelamento e entraremos em contato para realizar o reembolso manualmente.',
+          });
+          return;
+        }
+        if (coraResult.ok) {
+          coraCancelled = true;
+          await saveCoraPaymentRecord(code, {
+            ...coraRec,
+            status: 'cancelled',
+            rawStatus: 'CANCELLED',
+            lastCheckedAt: nowIso,
+          });
+        } else {
+          coraCancelError = coraResult.message || 'Não foi possível cancelar a cobrança na Cora.';
+        }
+      }
+
+      await db.updateOrderStatus(code, 'cancelled');
+      cancellationsMap[code] = {
+        status: 'cancelled',
+        requestedAt: nowIso,
+        resolvedAt: null,
+        reason,
+        contactType,
+        wasPaid: false,
+        needsManualRefund: false,
+        needsAdminAttention: Boolean(coraRec?.coraInvoiceId && !coraCancelled),
+        coraCancelled,
+        coraCancelError,
+      };
+      await db.setStoreSetting(ORDER_CANCELLATIONS_KEY, cancellationsMap);
+
+      console.log(
+        '[ORDER_CANCELLED]',
+        JSON.stringify({
+          orderCode: code,
+          coraInvoiceId: coraRec?.coraInvoiceId || null,
+          coraCancelled,
+          coraCancelError,
+        })
+      );
+
+      res.json({
+        ok: true,
+        outcome: 'cancelled',
+        orderCode: code,
+        status: 'cancelled',
+        coraCancelled,
+        message: coraCancelled
+          ? 'Seu pedido foi cancelado e a cobrança foi encerrada.'
+          : 'Seu pedido foi cancelado. Nossa equipe já foi avisada.',
+      });
+    } catch (err) {
+      console.error('Order cancel request error:', err?.message || err);
+      res.status(500).json({ error: 'Não foi possível cancelar o pedido agora.' });
+    }
+  });
+
+  app.get('/api/admin/cancellations', requireAdmin, async (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    try {
+      const [allOrders, cancellationsMap, shippedFlagsMap, shipmentsRaw, coraMap] =
+        await Promise.all([
+          db.listAllOrders(),
+          loadJsonObjectSetting(ORDER_CANCELLATIONS_KEY),
+          loadJsonObjectSetting(ORDER_SHIPPED_FLAGS_KEY),
+          loadJsonObjectSetting('melhorenvio_shipments'),
+          loadCoraPaymentsMap(),
+        ]);
+      const shipmentsList = Array.isArray(shipmentsRaw?.items)
+        ? shipmentsRaw.items
+        : [];
+      const rows = allOrders.slice(0, 150).map((ord) => {
+        const shippedInfo = computeOrderShippedState(
+          ord,
+          shippedFlagsMap,
+          shipmentsList
+        );
+        const coraRec = coraMap[ord.code] || null;
+        return {
+          orderCode: ord.code,
+          firstName: ord.firstName,
+          city: ord.city,
+          total: Number(ord.total || 0),
+          orderStatus: ord.status || 'awaiting_payment',
+          deliveryStatus: ord.deliveryStatus || 'pending',
+          shipped: shippedInfo.shipped,
+          shippedAt: shippedInfo.shippedAt,
+          shippedByLabel: shippedInfo.shippedByLabel,
+          paymentMethod: coraRec?.paymentMethod || null,
+          coraInvoiceId: coraRec?.coraInvoiceId || null,
+          createdAt: ord.createdAt,
+          cancellation: cancellationsMap[ord.code] || null,
+        };
+      });
+      const pendingAttentionCount = rows.filter(
+        (r) =>
+          r.cancellation &&
+          (r.cancellation.needsManualRefund || r.cancellation.needsAdminAttention)
+      ).length;
+      res.json({ orders: rows, pendingAttentionCount });
+    } catch (err) {
+      console.error('Admin list cancellations error:', err?.message || err);
+      res.status(500).json({ error: 'Não foi possível carregar os cancelamentos.' });
+    }
+  });
+
+  app.post('/api/admin/cancellations/:code/resolve', requireAdmin, writeRateLimiter, async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const code = normalizeOrderCode(req.params.code);
+    if (!code) {
+      res.status(400).json({ error: 'Código de pedido inválido.' });
+      return;
+    }
+    try {
+      const order = await db.findOrderByCode(code);
+      if (!order) {
+        res.status(404).json({ error: 'Pedido não encontrado.' });
+        return;
+      }
+      const cancellationsMap = await loadJsonObjectSetting(ORDER_CANCELLATIONS_KEY);
+      const current = cancellationsMap[code] || {
+        status: 'cancelled',
+        requestedAt: new Date().toISOString(),
+        reason: '',
+        contactType: 'email',
+        wasPaid: order.status === 'paid',
+        coraCancelled: false,
+        coraCancelError: null,
+      };
+      cancellationsMap[code] = {
+        ...current,
+        status: 'resolved',
+        resolvedAt: new Date().toISOString(),
+        needsManualRefund: false,
+        needsAdminAttention: false,
+      };
+      await db.setStoreSetting(ORDER_CANCELLATIONS_KEY, cancellationsMap);
+      await db.updateOrderStatus(code, 'cancelled');
+      auditAdminAction('order_cancellation_resolve', req, `order=${code}`);
+      res.json({ ok: true, orderCode: code, status: 'cancelled' });
+    } catch (err) {
+      console.error('Admin resolve cancellation error:', err?.message || err);
+      res.status(500).json({ error: 'Não foi possível finalizar o cancelamento.' });
+    }
+  });
+
+  app.post('/api/admin/orders/:code/shipped', requireAdmin, writeRateLimiter, async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const code = normalizeOrderCode(req.params.code);
+    if (!code) {
+      res.status(400).json({ error: 'Código de pedido inválido.' });
+      return;
+    }
+    const shipped = Boolean(req.body?.shipped);
+    try {
+      const order = await db.findOrderByCode(code);
+      if (!order) {
+        res.status(404).json({ error: 'Pedido não encontrado.' });
+        return;
+      }
+      const shippedFlagsMap = await loadJsonObjectSetting(ORDER_SHIPPED_FLAGS_KEY);
+      if (shipped) {
+        shippedFlagsMap[code] = {
+          shipped: true,
+          shippedAt: new Date().toISOString(),
+        };
+      } else {
+        delete shippedFlagsMap[code];
+      }
+      await db.setStoreSetting(ORDER_SHIPPED_FLAGS_KEY, shippedFlagsMap);
+      auditAdminAction('order_shipped_toggle', req, `order=${code}&shipped=${shipped}`);
+      res.json({ ok: true, orderCode: code, shipped });
+    } catch (err) {
+      console.error('Admin toggle shipped error:', err?.message || err);
+      res.status(500).json({ error: 'Não foi possível atualizar o status de envio.' });
+    }
+  });
+
 
   // Official Banco Cora Webhook receiver (Integração Direta)
   // SECURITY: Never trust webhook headers alone — always verify invoice status via mTLS GET /v2/invoices/{id}

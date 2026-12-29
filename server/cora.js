@@ -917,3 +917,123 @@ export function verifyCoraWebhookSecret(req) {
   if (a.length !== b.length) return false;
   return crypto.timingSafeEqual(a, b);
 }
+
+// Cancels an unpaid invoice via Cora API v2 (DELETE /v2/invoices/{id}).
+// Never throws on 422/network failures — returns a structured outcome so callers can react safely.
+export async function cancelCoraInvoice(invoiceId) {
+  const cfg = getCoraConfig();
+  if (!cfg.configured) {
+    return {
+      ok: false,
+      reason: 'not_configured',
+      status: 0,
+      alreadyPaid: false,
+      alreadyCancelled: false,
+      message: 'Cora não configurada no servidor.',
+    };
+  }
+
+  const cleanId = String(invoiceId ?? '').trim();
+  if (!cleanId || !/^[a-zA-Z0-9_-]{6,120}$/.test(cleanId)) {
+    return {
+      ok: false,
+      reason: 'invalid_id',
+      status: 400,
+      alreadyPaid: false,
+      alreadyCancelled: false,
+      message: 'ID de cobrança Cora inválido.',
+    };
+  }
+
+  const agent = getMtlsAgent(cfg);
+  const callDelete = async (token) =>
+    mtlsRequest({
+      url: `${cfg.baseUrl}/v2/invoices/${encodeURIComponent(cleanId)}`,
+      method: 'DELETE',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        Accept: 'application/json',
+      },
+      agent,
+    });
+
+  try {
+    let token = await getCoraAccessToken();
+    let resp = await callDelete(token);
+    if (resp.status === 401) {
+      token = await getCoraAccessToken({ forceRefresh: true });
+      resp = await callDelete(token);
+    }
+
+    if (resp.ok || resp.status === 204) {
+      return {
+        ok: true,
+        status: resp.status,
+        alreadyPaid: false,
+        alreadyCancelled: false,
+        message: 'Cobrança cancelada na Cora.',
+      };
+    }
+
+    const rawMsg = String(
+      resp.json?.message ||
+        (Array.isArray(resp.json?.errors) && resp.json.errors[0]?.message) ||
+        ''
+    );
+    const errCode = String(
+      resp.json?.code ||
+        (Array.isArray(resp.json?.errors) && resp.json.errors[0]?.code) ||
+        ''
+    );
+    const joined = `${errCode} ${rawMsg}`.toLowerCase();
+
+    const alreadyPaid =
+      joined.includes('paid') ||
+      joined.includes('in_payment') ||
+      joined.includes('pago') ||
+      joined.includes('liquidad');
+    const alreadyCancelled =
+      joined.includes('cancel') || joined.includes('pay-0005');
+
+    console.error(
+      '[CORA_CANCEL_RESPONSE]',
+      JSON.stringify({
+        endpoint: `DELETE ${cfg.baseUrl}/v2/invoices/${cleanId}`,
+        env: cfg.env,
+        httpStatus: resp.status,
+        code: errCode || null,
+        message: rawMsg || null,
+      })
+    );
+
+    if (alreadyCancelled && !alreadyPaid) {
+      return {
+        ok: true,
+        status: resp.status,
+        alreadyPaid: false,
+        alreadyCancelled: true,
+        message: 'Cobrança já estava cancelada na Cora.',
+      };
+    }
+
+    return {
+      ok: false,
+      reason: alreadyPaid ? 'already_paid' : 'api_rejected',
+      status: resp.status,
+      alreadyPaid,
+      alreadyCancelled: false,
+      message: rawMsg || `Cora retornou HTTP ${resp.status} ao cancelar a cobrança.`,
+    };
+  } catch (err) {
+    console.error('[CORA_CANCEL_ERROR]', err?.message || 'failed');
+    return {
+      ok: false,
+      reason: 'network_error',
+      status: 0,
+      alreadyPaid: false,
+      alreadyCancelled: false,
+      message: 'Erro de comunicação ao cancelar a cobrança na Cora.',
+    };
+  }
+}
+

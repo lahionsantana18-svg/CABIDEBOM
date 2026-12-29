@@ -8,6 +8,7 @@ import AdminMelhorEnvioTab from './AdminMelhorEnvioTab';
 import AdminReviewsTab from './AdminReviewsTab';
 import AdminSummaryTab from './AdminSummaryTab';
 import AdminFlashSaleTab from './AdminFlashSaleTab';
+import AdminCancellationsTab from './AdminCancellationsTab';
 import type { AdminReviewsCounts } from '../types/reviews';
 import type {
   CapybPromoConfig,
@@ -83,9 +84,10 @@ export default function AdminPanelModal({
   const [generatedResetCode, setGeneratedResetCode] = useState('');
   const [copiedReset, setCopiedReset] = useState(false);
   const [activeTab, setActiveTab] = useState<
-    'summary' | 'flashsale' | 'customers' | 'melhorenvio' | 'reviews'
+    'summary' | 'flashsale' | 'customers' | 'melhorenvio' | 'reviews' | 'cancellations'
   >('summary');
   const [pendingReviewsCount, setPendingReviewsCount] = useState(0);
+  const [pendingCancelCount, setPendingCancelCount] = useState(0);
 
   const authHeaders = useCallback((): Record<string, string> => {
     const headers: Record<string, string> = {};
@@ -160,6 +162,17 @@ export default function AdminPanelModal({
         .then((data) => {
           if (data?.counts) {
             setPendingReviewsCount(Number(data.counts.pending || 0));
+          }
+        })
+        .catch(() => {});
+      void fetch('/api/admin/cancellations', {
+        credentials: 'include',
+        headers: authHeaders(),
+      })
+        .then((res) => (res.ok ? res.json() : null))
+        .then((data) => {
+          if (data && data.pendingAttentionCount !== undefined) {
+            setPendingCancelCount(Number(data.pendingAttentionCount || 0));
           }
         })
         .catch(() => {});
@@ -656,6 +669,15 @@ export default function AdminPanelModal({
                 </button>
                 <button
                   type="button"
+                  role="tab"
+                  aria-selected={activeTab === 'cancellations'}
+                  className={`admin-tab${activeTab === 'cancellations' ? ' is-active' : ''}`}
+                  onClick={() => setActiveTab('cancellations')}
+                >
+                  Cancelamentos{pendingCancelCount > 0 ? ` (${pendingCancelCount})` : ''}
+                </button>
+                <button
+                  type="button"
                   className="btn btn-ghost me-compact-btn admin-logout-btn"
                   onClick={handleLogoutClick}
                 >
@@ -683,6 +705,11 @@ export default function AdminPanelModal({
                     setPendingReviewsCount(counts.pending)
                   }
                   onPublicReviewsChanged={onPublicReviewsChanged}
+                />
+              ) : activeTab === 'cancellations' ? (
+                <AdminCancellationsTab
+                  authHeaders={authHeaders}
+                  onPendingCountChange={(count) => setPendingCancelCount(count)}
                 />
               ) : (
                 <>

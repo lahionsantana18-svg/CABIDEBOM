@@ -10,6 +10,7 @@ import FlashSaleSection, { type FlashDeal } from './components/FlashSaleSection'
 import ReviewsSection from './components/ReviewsSection';
 import ReviewModal from './components/ReviewModal';
 import BagDrawer, { type BagItem } from './components/BagDrawer';
+import CancelOrderModal from './components/CancelOrderModal';
 import { VoiceAssistantModal, VoiceHeroButton } from './components/VoiceAssistant';
 import type {
   AuthRole,
@@ -356,6 +357,7 @@ export default function App() {
   );
   const [accountOpen, setAccountOpen] = useState<boolean>(false);
   const [adminOpen, setAdminOpen] = useState<boolean>(false);
+  const [cancelOrderOpen, setCancelOrderOpen] = useState<boolean>(false);
   const [authToken, setAuthToken] = useState<string>('');
   const [authRole, setAuthRole] = useState<AuthRole>(null);
   const [currentUser, setCurrentUser] = useState<CustomerUser | null>(null);
@@ -2489,6 +2491,13 @@ export default function App() {
             <button
               type="button"
               className="footer-config-btn"
+              onClick={() => setCancelOrderOpen(true)}
+            >
+              Cancelar pedido
+            </button>
+            <button
+              type="button"
+              className="footer-config-btn"
               onClick={() => setAdminOpen(true)}
             >
               Painel Admin
@@ -2628,6 +2637,13 @@ export default function App() {
             setShippingPackagesLoaded(true);
           }
         }}
+      />
+
+      <CancelOrderModal
+        open={cancelOrderOpen}
+        whatsappUrl={generalWhatsappUrl}
+        displayWhatsApp={displayWhatsApp}
+        onClose={() => setCancelOrderOpen(false)}
       />
     </>
   );
