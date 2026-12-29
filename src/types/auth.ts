@@ -86,6 +86,8 @@ export interface AdminOrderPackageEstimate {
   weight: number;
   insuranceValue: number;
   quantity: number;
+  missingShippingSpec?: boolean;
+  missingError?: string;
 }
 
 export interface AdminOrderRow {

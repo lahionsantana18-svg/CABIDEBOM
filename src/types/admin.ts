@@ -40,3 +40,21 @@ export interface CapybPromoConfig {
   updatedAt: string | null;
 }
 
+export interface ShippingPackageSpec {
+  productId: 'veludo' | 'madeira' | 'capyb';
+  productName: string;
+  kitId: string;
+  label: string;
+  units: number;
+  weight: number | null;
+  length: number | null;
+  width: number | null;
+  height: number | null;
+  configured: boolean;
+}
+
+export interface ShippingPackagesPayload {
+  packages: Record<string, ShippingPackageSpec>;
+  variations: ShippingPackageSpec[];
+  updatedAt: string | null;
+}

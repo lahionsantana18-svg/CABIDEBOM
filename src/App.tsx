@@ -24,6 +24,8 @@ import {
 import type {
   CapybPromoConfig,
   FlashSaleConfig,
+  ShippingPackageSpec,
+  ShippingPackagesPayload,
   WhatsAppClickProduct,
 } from './types/admin';
 import {
@@ -379,6 +381,10 @@ export default function App() {
     updatedAt: null,
   });
   const [flashNowMs, setFlashNowMs] = useState<number>(() => Date.now());
+  const [shippingPackages, setShippingPackages] = useState<
+    Record<string, ShippingPackageSpec>
+  >({});
+  const [shippingPackagesLoaded, setShippingPackagesLoaded] = useState(false);
   const [capybPromo, setCapybPromo] = useState<CapybPromoConfig>({
     enabled: true,
     active: true,
@@ -556,10 +562,27 @@ export default function App() {
       });
   };
 
+  const fetchPublicShippingPackages = () => {
+    fetch('/api/shipping-packages', { cache: 'no-store' })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: ShippingPackagesPayload | null) => {
+        if (data && data.packages && typeof data.packages === 'object') {
+          setShippingPackages(data.packages);
+        }
+      })
+      .catch(() => {
+        // Keep current specs on transient network failure
+      })
+      .finally(() => {
+        setShippingPackagesLoaded(true);
+      });
+  };
+
   useEffect(() => {
     fetchPublicReviews();
     fetchPublicFlashSale();
     fetchPublicCapybPromo();
+    fetchPublicShippingPackages();
     const pollId = window.setInterval(() => {
       fetchPublicFlashSale();
       fetchPublicCapybPromo();
@@ -568,11 +591,13 @@ export default function App() {
       if (document.visibilityState === 'visible') {
         fetchPublicFlashSale();
         fetchPublicCapybPromo();
+        fetchPublicShippingPackages();
       }
     };
     const onFocus = () => {
       fetchPublicFlashSale();
       fetchPublicCapybPromo();
+      fetchPublicShippingPackages();
     };
     window.addEventListener('focus', onFocus);
     document.addEventListener('visibilitychange', onVisible);
@@ -1428,6 +1453,16 @@ export default function App() {
                         : ''}
                     </span>
                   </div>
+                  {shippingPackagesLoaded && (() => {
+                    const capybSpec = shippingPackages['capyb-1'];
+                    return (
+                      <p className="capyb-promo-note tabular">
+                        {capybSpec?.configured
+                          ? `Envio: ${Number(capybSpec.weight).toLocaleString('pt-BR', { maximumFractionDigits: 3 })} kg · ${capybSpec.length} × ${capybSpec.width} × ${capybSpec.height} cm`
+                          : 'Envio: peso e medidas ainda não cadastrados.'}
+                      </p>
+                    );
+                  })()}
                   <div className="capyb-promo-actions">
                     <button
                       type="button"
@@ -2094,6 +2129,43 @@ export default function App() {
                     <span className="spec-val">{spec.value}</span>
                   </div>
                 ))}
+                {shippingPackagesLoaded && (() => {
+                  const spec = shippingPackages[selectedKit.id];
+                  const fmtNum = (val: number) =>
+                    Number(val).toLocaleString('pt-BR', { maximumFractionDigits: 3 });
+                  if (!spec?.configured || spec.weight === null || spec.length === null || spec.width === null || spec.height === null) {
+                    return (
+                      <div className="spec-row">
+                        <span className="spec-key">Envio ({selectedKit.label})</span>
+                        <span className="spec-val">
+                          Peso e medidas ainda não cadastrados
+                        </span>
+                      </div>
+                    );
+                  }
+                  const totalWeight = Number((spec.weight * configQty).toFixed(3));
+                  const totalHeight = Math.ceil(spec.height * configQty);
+                  return (
+                    <>
+                      <div className="spec-row">
+                        <span className="spec-key">Peso ({selectedKit.label})</span>
+                        <span className="spec-val tabular">
+                          {fmtNum(spec.weight)} kg
+                          {configQty > 1 ? ` · total: ${fmtNum(totalWeight)} kg` : ''}
+                        </span>
+                      </div>
+                      <div className="spec-row">
+                        <span className="spec-key">Medidas da embalagem</span>
+                        <span className="spec-val tabular">
+                          {spec.length} × {spec.width} × {spec.height} cm
+                          {configQty > 1 && totalHeight <= 100
+                            ? ` · pacote: ${spec.length} × ${spec.width} × ${totalHeight} cm`
+                            : ''}
+                        </span>
+                      </div>
+                    </>
+                  );
+                })()}
                 <div className="spec-row">
                   <span className="spec-key">Como pedir</span>
                   <span className="spec-val">
@@ -2471,6 +2543,7 @@ export default function App() {
       <BagDrawer
         open={bagOpen}
         items={resolvedBagItems}
+        shippingPackages={shippingPackages}
         storeConfig={storeConfig}
         currentUser={currentUser}
         userAddresses={userAddresses}
@@ -2548,6 +2621,12 @@ export default function App() {
         }}
         onCapybPromoUpdated={(next) => {
           setCapybPromo(next);
+        }}
+        onShippingPackagesUpdated={(next) => {
+          if (next?.packages) {
+            setShippingPackages(next.packages);
+            setShippingPackagesLoaded(true);
+          }
         }}
       />
     </>

@@ -6,6 +6,7 @@ import {
   type CustomerUser,
 } from '../types/auth';
 import { type StorePaymentConfig } from '../config/store';
+import type { ShippingPackageSpec } from '../types/admin';
 
 export interface BagItem {
   productId: 'veludo' | 'madeira' | 'capyb';
@@ -32,6 +33,7 @@ interface ShippingQuote {
 interface BagDrawerProps {
   open: boolean;
   items: BagItem[];
+  shippingPackages?: Record<string, ShippingPackageSpec>;
   storeConfig: StorePaymentConfig;
   currentUser: CustomerUser | null;
   userAddresses: CustomerAddress[];
@@ -89,6 +91,7 @@ const generateOrderCode = (): string => {
 export default function BagDrawer({
   open,
   items,
+  shippingPackages,
   storeConfig,
   currentUser,
   userAddresses,
@@ -118,6 +121,13 @@ export default function BagDrawer({
   const [calculatingShip, setCalculatingShip] = useState(false);
   const [quotes, setQuotes] = useState<ShippingQuote[]>([]);
   const [selectedQuoteId, setSelectedQuoteId] = useState<number | null>(null);
+  const [quotedPackage, setQuotedPackage] = useState<{
+    width: number;
+    height: number;
+    length: number;
+    weight: number;
+    insuranceValue: number;
+  } | null>(null);
   const [shippingMsg, setShippingMsg] = useState('');
   const [shippingError, setShippingError] = useState('');
 
@@ -158,6 +168,30 @@ export default function BagDrawer({
     () => items.reduce((sum, it) => sum + it.qty, 0),
     [items]
   );
+
+  const itemsSignature = useMemo(
+    () => items.map((it) => `${it.productId}:${it.kitId}:${it.qty}`).join('|'),
+    [items]
+  );
+
+  const missingShippingVariation = useMemo(() => {
+    if (!shippingPackages || Object.keys(shippingPackages).length === 0) return null;
+    for (const it of items) {
+      const spec = shippingPackages[it.kitId];
+      if (!spec || !spec.configured) {
+        return `${it.productName} — ${it.label}`;
+      }
+    }
+    return null;
+  }, [items, shippingPackages]);
+
+  // Clear outdated quotes whenever items or quantities change
+  useEffect(() => {
+    setQuotes([]);
+    setSelectedQuoteId(null);
+    setQuotedPackage(null);
+    setShippingMsg('');
+  }, [itemsSignature]);
 
   // Prefill from logged-in customer account when opening
   useEffect(() => {
@@ -252,6 +286,7 @@ export default function BagDrawer({
     setShippingMsg('');
     setQuotes([]);
     setSelectedQuoteId(null);
+    setQuotedPackage(null);
     try {
       const res = await fetch('/api/melhorenvio/calculate', {
         method: 'POST',
@@ -275,6 +310,15 @@ export default function BagDrawer({
             'A cotação automática do Melhor Envio está indisponível no momento.'
         );
         return;
+      }
+      if (data?.package && typeof data.package === 'object') {
+        setQuotedPackage({
+          width: Number(data.package.width),
+          height: Number(data.package.height),
+          length: Number(data.package.length),
+          weight: Number(data.package.weight),
+          insuranceValue: Number(data.package.insuranceValue),
+        });
       }
       const list = (data.quotes as ShippingQuote[]).filter((q) => !q.error);
       if (list.length === 0) {
@@ -922,12 +966,24 @@ export default function BagDrawer({
                   </button>
                 </div>
 
+                {missingShippingVariation && !shippingError && (
+                  <p className="checkout-error" role="alert">
+                    A variação &ldquo;{missingShippingVariation}&rdquo; está sem peso ou medidas cadastrados. Cadastre no Painel Admin antes de calcular o frete.
+                  </p>
+                )}
                 {shippingError && (
                   <p className="checkout-error" role="alert">
                     {shippingError}
                   </p>
                 )}
                 {shippingMsg && <p className="me-helper">{shippingMsg}</p>}
+                {quotedPackage && (
+                  <p className="me-helper bag-package-note tabular">
+                    Pacote enviado: {quotedPackage.weight.toLocaleString('pt-BR', { maximumFractionDigits: 3 })} kg ·{' '}
+                    {quotedPackage.length} × {quotedPackage.width} × {quotedPackage.height} cm · Valor segurado:{' '}
+                    {formatBRL(quotedPackage.insuranceValue)}
+                  </p>
+                )}
                 {quotes.length > 0 && (
                   <div className="bag-quotes-list" role="radiogroup" aria-label="Opções de frete">
                     {quotes.map((q) => {
@@ -1063,12 +1119,24 @@ export default function BagDrawer({
                     {calculatingShip ? 'Calculando...' : 'Calcular frete'}
                   </button>
                 </div>
+                {missingShippingVariation && !shippingError && (
+                  <p className="checkout-error" role="alert">
+                    A variação &ldquo;{missingShippingVariation}&rdquo; está sem peso ou medidas cadastrados. Cadastre no Painel Admin antes de calcular o frete.
+                  </p>
+                )}
                 {shippingError && (
                   <p className="checkout-error" role="alert">
                     {shippingError}
                   </p>
                 )}
                 {shippingMsg && <p className="me-helper">{shippingMsg}</p>}
+                {quotedPackage && (
+                  <p className="me-helper bag-package-note tabular">
+                    Pacote enviado: {quotedPackage.weight.toLocaleString('pt-BR', { maximumFractionDigits: 3 })} kg ·{' '}
+                    {quotedPackage.length} × {quotedPackage.width} × {quotedPackage.height} cm · Valor segurado:{' '}
+                    {formatBRL(quotedPackage.insuranceValue)}
+                  </p>
+                )}
                 {quotes.length > 0 && (
                   <div className="bag-quotes-list" role="radiogroup" aria-label="Opções de frete">
                     {quotes.map((q) => {

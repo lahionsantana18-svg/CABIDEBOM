@@ -5368,6 +5368,42 @@ a {
   word-break: break-all;
 }
 
+.ship-specs-groups {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.ship-specs-group {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ship-specs-group-title {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.ship-specs-table th,
+.ship-specs-table td {
+  padding: 6px 8px;
+  vertical-align: middle;
+}
+
+.ship-spec-input {
+  min-width: 72px;
+  max-width: 92px;
+  padding: 6px 8px;
+  font-size: 13px;
+}
+
+.bag-package-note {
+  margin: 6px 0 2px;
+  font-size: 12px;
+}
+
 @media (max-width: 680px) {
   .capyb-promo-card {
     grid-template-columns: 1fr;

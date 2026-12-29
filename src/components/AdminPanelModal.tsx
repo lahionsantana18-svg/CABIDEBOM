@@ -9,7 +9,11 @@ import AdminReviewsTab from './AdminReviewsTab';
 import AdminSummaryTab from './AdminSummaryTab';
 import AdminFlashSaleTab from './AdminFlashSaleTab';
 import type { AdminReviewsCounts } from '../types/reviews';
-import type { CapybPromoConfig, FlashSaleConfig } from '../types/admin';
+import type {
+  CapybPromoConfig,
+  FlashSaleConfig,
+  ShippingPackagesPayload,
+} from '../types/admin';
 
 interface AdminPanelModalProps {
   open: boolean;
@@ -22,6 +26,7 @@ interface AdminPanelModalProps {
   onPublicReviewsChanged?: () => void;
   onFlashSaleUpdated?: (config: FlashSaleConfig) => void;
   onCapybPromoUpdated?: (config: CapybPromoConfig) => void;
+  onShippingPackagesUpdated?: (payload: ShippingPackagesPayload) => void;
 }
 
 const formatBRL = (value: number) =>
@@ -48,6 +53,7 @@ export default function AdminPanelModal({
   onPublicReviewsChanged,
   onFlashSaleUpdated,
   onCapybPromoUpdated,
+  onShippingPackagesUpdated,
 }: AdminPanelModalProps) {
   const [setupStatus, setSetupStatus] = useState<AdminSetupStatus | null>(null);
   const [loadingSetup, setLoadingSetup] = useState(false);
@@ -666,7 +672,10 @@ export default function AdminPanelModal({
                   onCapybPromoUpdated={onCapybPromoUpdated}
                 />
               ) : activeTab === 'melhorenvio' ? (
-                <AdminMelhorEnvioTab authHeaders={authHeaders} />
+                <AdminMelhorEnvioTab
+                  authHeaders={authHeaders}
+                  onShippingPackagesUpdated={onShippingPackagesUpdated}
+                />
               ) : activeTab === 'reviews' ? (
                 <AdminReviewsTab
                   authHeaders={authHeaders}

@@ -1291,61 +1291,276 @@ function normalizeRecipientSnapshot(raw, fallbackCity = '') {
   };
 }
 
-function estimatePackageFromOrderItems(rawItems) {
-  const validItems = Array.isArray(rawItems) ? rawItems : [];
-  if (validItems.length === 0) {
+const SHIPPING_PACKAGES_KEY = 'shipping_packages_v1';
+
+// Initial per-variation shipping dimensions (single source of truth persisted in store_settings)
+const DEFAULT_SHIPPING_PACKAGES = {
+  'veludo-10': { weight: 0.8, length: 44, width: 28, height: 10 },
+  'veludo-20': { weight: 1.45, length: 44, width: 28, height: 14 },
+  'veludo-50': { weight: 3.4, length: 44, width: 28, height: 22 },
+  'veludo-100': { weight: 6.65, length: 44, width: 28, height: 36 },
+  'madeira-6': { weight: 0.99, length: 46, width: 30, height: 12 },
+  'madeira-12': { weight: 1.83, length: 46, width: 30, height: 16 },
+  'madeira-24': { weight: 3.51, length: 46, width: 30, height: 24 },
+  'madeira-50': { weight: 7.15, length: 46, width: 30, height: 40 },
+  'capyb-1': { weight: 0.22, length: 20, width: 16, height: 10 },
+};
+
+function parseShippingNumber(raw, min, max, label) {
+  if (raw === null || raw === undefined || String(raw).trim() === '') {
+    return { ok: true, value: null };
+  }
+  const normalized = String(raw).trim().replace(',', '.');
+  const num = Number(normalized);
+  if (!Number.isFinite(num) || num < min || num > max) {
     return {
-      width: 28,
-      height: 12,
-      length: 44,
-      weight: 1.4,
-      insuranceValue: 89.9,
-      quantity: 1,
+      ok: false,
+      error: `${label} inválido(a). Informe um valor entre ${min} e ${max}.`,
     };
   }
-  let totalUnits = 0;
+  return { ok: true, value: Number(num.toFixed(3)) };
+}
+
+function isValidShippingPackageSpec(spec) {
+  if (!spec || typeof spec !== 'object') return false;
+  const w = Number(spec.weight);
+  const l = Number(spec.length);
+  const wi = Number(spec.width);
+  const h = Number(spec.height);
+  return (
+    Number.isFinite(w) && w >= 0.05 && w <= 100 &&
+    Number.isFinite(l) && l >= 1 && l <= 200 &&
+    Number.isFinite(wi) && wi >= 1 && wi <= 200 &&
+    Number.isFinite(h) && h >= 1 && h <= 200
+  );
+}
+
+function getCatalogVariationsList() {
+  const list = [];
+  for (const [productId, kits] of Object.entries(OFFICIAL_KIT_CATALOG)) {
+    const productName = PRODUCT_NAMES[productId] || productId;
+    for (const [kitId, kit] of Object.entries(kits)) {
+      list.push({
+        productId,
+        productName,
+        kitId,
+        label: kit.label,
+        units: kit.units,
+        price: kit.price,
+      });
+    }
+  }
+  return list;
+}
+
+async function getNormalizedShippingPackagesPayload() {
+  let saved = null;
+  try {
+    saved = await db.getStoreSetting(SHIPPING_PACKAGES_KEY);
+  } catch {
+    saved = null;
+  }
+  const savedItems =
+    saved && typeof saved === 'object' && saved.items && typeof saved.items === 'object'
+      ? saved.items
+      : saved && typeof saved === 'object' && !Array.isArray(saved)
+      ? saved
+      : {};
+  const updatedAt = typeof saved?.updatedAt === 'string' ? saved.updatedAt : null;
+
+  const packages = {};
+  const variations = getCatalogVariationsList().map((v) => {
+    const hasSaved = Object.prototype.hasOwnProperty.call(savedItems, v.kitId);
+    const source = hasSaved ? savedItems[v.kitId] : DEFAULT_SHIPPING_PACKAGES[v.kitId];
+    const cleanVal = (raw, min, max) => {
+      if (raw === null || raw === undefined || String(raw).trim() === '') return null;
+      const n = Number(raw);
+      return Number.isFinite(n) && n >= min && n <= max ? Number(n.toFixed(3)) : null;
+    };
+    const weight = source ? cleanVal(source.weight, 0.05, 100) : null;
+    const length = source ? cleanVal(source.length, 1, 200) : null;
+    const width = source ? cleanVal(source.width, 1, 200) : null;
+    const height = source ? cleanVal(source.height, 1, 200) : null;
+    const configured = isValidShippingPackageSpec({ weight, length, width, height });
+    const entry = {
+      productId: v.productId,
+      productName: v.productName,
+      kitId: v.kitId,
+      label: v.label,
+      units: v.units,
+      weight,
+      length,
+      width,
+      height,
+      configured,
+    };
+    packages[v.kitId] = entry;
+    return entry;
+  });
+
+  return { packages, variations, updatedAt };
+}
+
+async function getNormalizedShippingPackagesMap() {
+  const { packages } = await getNormalizedShippingPackagesPayload();
+  return packages;
+}
+
+function buildPackageFromOrderItems(rawItems, packagesMap = DEFAULT_SHIPPING_PACKAGES, priceResolver = null) {
+  const validItems = Array.isArray(rawItems) && rawItems.length > 0
+    ? rawItems
+    : [{ productId: 'veludo', kitId: 'veludo-20', qty: 1 }];
+
   let totalWeight = 0;
   let totalValue = 0;
-  let hasWood = false;
+  let maxLength = 0;
+  let maxWidth = 0;
+  let maxItemHeight = 0;
+  let sumHeight = 0;
+  let totalLineQty = 0;
+  let singleSpec = null;
+
   for (const it of validItems) {
-    const productId =
-      it?.productId === 'madeira'
-        ? 'madeira'
-        : it?.productId === 'capyb'
-        ? 'capyb'
-        : 'veludo';
-    const kit = OFFICIAL_KIT_CATALOG[productId]?.[it?.kitId];
-    const qty = Number.isInteger(Number(it?.qty)) && Number(it.qty) > 0 ? Math.min(Number(it.qty), 50) : 1;
-    const units = kit?.units ?? (Number(it?.units) > 0 ? Number(it.units) : 1);
-    const price = kit?.price ?? (Number(it?.price) > 0 ? Number(it.price) : 1);
-    if (productId === 'madeira') hasWood = true;
-    totalUnits += units * qty;
-    totalWeight +=
-      (productId === 'madeira' ? 0.14 : productId === 'capyb' ? 0.12 : 0.065) *
-      units *
-      qty;
-    totalValue += price * qty;
+    const productId = it?.productId;
+    if (productId !== 'veludo' && productId !== 'madeira' && productId !== 'capyb') {
+      return {
+        ok: false,
+        error: 'Produto inválido no cálculo de frete.',
+        missingVariation: null,
+      };
+    }
+    const kitId = sanitizeText(it?.kitId, 40);
+    const kit = OFFICIAL_KIT_CATALOG[productId]?.[kitId];
+    if (!kit) {
+      return {
+        ok: false,
+        error: 'Variação de produto inválida no cálculo de frete.',
+        missingVariation: null,
+      };
+    }
+    const qtyRaw = Number(it?.qty);
+    const qty = Number.isInteger(qtyRaw) && qtyRaw > 0 ? Math.min(qtyRaw, 50) : 1;
+    const productName = PRODUCT_NAMES[productId] || productId;
+    const spec = packagesMap?.[kitId];
+
+    if (!isValidShippingPackageSpec(spec)) {
+      return {
+        ok: false,
+        error: `A variação "${productName} — ${kit.label}" está sem peso ou medidas cadastrados. Cadastre no Painel Admin antes de calcular o frete.`,
+        missingVariation: {
+          productId,
+          kitId,
+          label: `${productName} — ${kit.label}`,
+        },
+      };
+    }
+
+    const w = Number(spec.weight);
+    const l = Number(spec.length);
+    const wi = Number(spec.width);
+    const h = Number(spec.height);
+    const unitPrice =
+      typeof priceResolver === 'function'
+        ? priceResolver(productId, kitId, kit.price)
+        : Number(it?.price) > 0
+        ? Number(it.price)
+        : kit.price;
+
+    totalWeight += w * qty;
+    totalValue += unitPrice * qty;
+    maxLength = Math.max(maxLength, l);
+    maxWidth = Math.max(maxWidth, wi);
+    maxItemHeight = Math.max(maxItemHeight, h);
+    sumHeight += h * qty;
+    totalLineQty += qty;
+    singleSpec = { weight: w, length: l, width: wi, height: h };
   }
-  const hasOnlyCapyb =
-    validItems.length > 0 && validItems.every((it) => it?.productId === 'capyb');
-  if (hasOnlyCapyb) {
+
+  let length;
+  let width;
+  let height;
+
+  if (totalLineQty === 1 && singleSpec) {
+    // Exact variation dimensions with zero rounding distortion
+    length = Number(singleSpec.length);
+    width = Number(singleSpec.width);
+    height = Number(singleSpec.height);
+  } else {
+    let packLength = maxLength;
+    let packWidth = maxWidth;
+    let packHeight = sumHeight;
+
+    // Place stacks side-by-side when vertical height exceeds 100 cm so box stays valid
+    if (packHeight > 100) {
+      let cols = 1;
+      while (packHeight > 100 && maxWidth * (cols + 1) <= 200) {
+        cols += 1;
+        packHeight = Math.max(maxItemHeight, Math.ceil(sumHeight / cols));
+      }
+      packWidth = Math.min(200, Math.ceil(maxWidth * cols));
+
+      if (packHeight > 100) {
+        let rows = 1;
+        const baseHeightAfterCols = Math.ceil(sumHeight / cols);
+        while (packHeight > 100 && maxLength * (rows + 1) <= 200) {
+          rows += 1;
+          packHeight = Math.max(maxItemHeight, Math.ceil(baseHeightAfterCols / rows));
+        }
+        packLength = Math.min(200, Math.ceil(maxLength * rows));
+      }
+    }
+
+    if (packLength > 200 || packWidth > 200 || packHeight > 200) {
+      return {
+        ok: false,
+        error:
+          'As medidas combinadas deste pedido excedem o limite máximo de 200 cm por pacote. Reduza a quantidade para calcular o frete.',
+        missingVariation: null,
+      };
+    }
+
+    length = Math.ceil(packLength);
+    width = Math.ceil(packWidth);
+    height = Math.max(Math.ceil(maxItemHeight), Math.ceil(packHeight));
+  }
+
+  const weight = Number(totalWeight.toFixed(3));
+  if (!Number.isFinite(weight) || weight < 0.05 || weight > 100) {
     return {
-      width: 16,
-      height: 10,
-      length: 20,
-      weight: Number(Math.max(0.2, Math.min(10, totalWeight + 0.1)).toFixed(2)),
-      insuranceValue: Number(Math.max(1, Math.min(50000, totalValue)).toFixed(2)),
-      quantity: 1,
+      ok: false,
+      error:
+        'O peso total deste pedido excede o limite suportado para cotação automática (0,05 kg a 100 kg).',
+      missingVariation: null,
     };
   }
-  const boxes = Math.max(1, Math.min(20, Math.ceil(totalUnits / (hasWood ? 24 : 50))));
+
   return {
-    width: hasWood ? 30 : 28,
-    height: Math.min(60, Math.max(10, Math.round(10 + boxes * 5))),
-    length: hasWood ? 46 : 44,
-    weight: Number(Math.max(0.3, Math.min(30, totalWeight + 0.15)).toFixed(2)),
-    insuranceValue: Number(Math.max(1, Math.min(50000, totalValue)).toFixed(2)),
+    ok: true,
+    pkg: {
+      width,
+      height,
+      length,
+      weight,
+      insuranceValue: Number(Math.max(1, Math.min(50000, totalValue)).toFixed(2)),
+      quantity: 1,
+    },
+  };
+}
+
+function estimatePackageFromOrderItems(rawItems, packagesMap = DEFAULT_SHIPPING_PACKAGES) {
+  const result = buildPackageFromOrderItems(rawItems, packagesMap);
+  if (result.ok) {
+    return result.pkg;
+  }
+  return {
+    width: 0,
+    height: 0,
+    length: 0,
+    weight: 0,
+    insuranceValue: 0,
     quantity: 1,
+    missingShippingSpec: true,
+    missingError: result.error,
   };
 }
 
@@ -4188,6 +4403,109 @@ async function startServer() {
     }
   });
 
+  // Public & Admin per-variation shipping package specs (single source of truth)
+  app.get('/api/shipping-packages', async (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    try {
+      res.json(await getNormalizedShippingPackagesPayload());
+    } catch (err) {
+      console.error('Get shipping packages error:', err?.message || err);
+      res.status(500).json({ error: 'Não foi possível carregar as medidas das variações.' });
+    }
+  });
+
+  app.get('/api/admin/shipping-packages', requireAdmin, async (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    try {
+      res.json(await getNormalizedShippingPackagesPayload());
+    } catch (err) {
+      console.error('Admin get shipping packages error:', err?.message || err);
+      res.status(500).json({ error: 'Não foi possível carregar as medidas das variações.' });
+    }
+  });
+
+  app.put('/api/admin/shipping-packages', requireAdmin, writeRateLimiter, async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const incoming = req.body?.packages;
+    if (!incoming || typeof incoming !== 'object' || Array.isArray(incoming)) {
+      res.status(400).json({ error: 'Informe o mapa de peso e medidas das variações.' });
+      return;
+    }
+
+    const validVariations = getCatalogVariationsList();
+    const validByKitId = new Map(validVariations.map((v) => [v.kitId, v]));
+
+    let currentSaved = null;
+    try {
+      currentSaved = await db.getStoreSetting(SHIPPING_PACKAGES_KEY);
+    } catch {
+      currentSaved = null;
+    }
+    const baseItems =
+      currentSaved && typeof currentSaved === 'object' && currentSaved.items && typeof currentSaved.items === 'object'
+        ? { ...currentSaved.items }
+        : {};
+
+    const updatedItems = { ...baseItems };
+    let changedCount = 0;
+
+    for (const [kitId, rawSpec] of Object.entries(incoming)) {
+      const meta = validByKitId.get(kitId);
+      if (!meta) {
+        res.status(400).json({ error: `Variação desconhecida: ${sanitizeText(kitId, 40)}.` });
+        return;
+      }
+      if (!rawSpec || typeof rawSpec !== 'object' || Array.isArray(rawSpec)) {
+        res.status(400).json({ error: `Dados inválidos para ${meta.productName} — ${meta.label}.` });
+        return;
+      }
+      const wCheck = parseShippingNumber(rawSpec.weight, 0.05, 100, `Peso de ${meta.productName} — ${meta.label} (kg)`);
+      if (!wCheck.ok) {
+        res.status(400).json({ error: wCheck.error });
+        return;
+      }
+      const lCheck = parseShippingNumber(rawSpec.length, 1, 200, `Comprimento de ${meta.productName} — ${meta.label} (cm)`);
+      if (!lCheck.ok) {
+        res.status(400).json({ error: lCheck.error });
+        return;
+      }
+      const wiCheck = parseShippingNumber(rawSpec.width, 1, 200, `Largura de ${meta.productName} — ${meta.label} (cm)`);
+      if (!wiCheck.ok) {
+        res.status(400).json({ error: wiCheck.error });
+        return;
+      }
+      const hCheck = parseShippingNumber(rawSpec.height, 1, 200, `Altura de ${meta.productName} — ${meta.label} (cm)`);
+      if (!hCheck.ok) {
+        res.status(400).json({ error: hCheck.error });
+        return;
+      }
+      updatedItems[kitId] = {
+        weight: wCheck.value,
+        length: lCheck.value,
+        width: wiCheck.value,
+        height: hCheck.value,
+      };
+      changedCount += 1;
+    }
+
+    if (changedCount === 0) {
+      res.status(400).json({ error: 'Nenhuma variação válida foi enviada para salvar.' });
+      return;
+    }
+
+    try {
+      await db.setStoreSetting(SHIPPING_PACKAGES_KEY, {
+        items: updatedItems,
+        updatedAt: new Date().toISOString(),
+      });
+      auditAdminAction('shipping_packages_update', req, `count=${changedCount}`);
+      res.json(await getNormalizedShippingPackagesPayload());
+    } catch (err) {
+      console.error('Admin update shipping packages error:', err?.message || err);
+      res.status(500).json({ error: 'Não foi possível salvar o peso e as medidas.' });
+    }
+  });
+
   // Melhor Envio OAuth2 routes (credentials & tokens strictly server-side)
   const meCookieBase = {
     httpOnly: true,
@@ -4469,6 +4787,7 @@ async function startServer() {
         recent.map((o) => o.code)
       );
       const coraPaymentsMap = await loadCoraPaymentsMap();
+      const shippingPackagesMap = await getNormalizedShippingPackagesMap();
       const customerIds = Array.from(
         new Set(recent.map((o) => o.customerId).filter(Boolean))
       );
@@ -4524,7 +4843,7 @@ async function startServer() {
           coraInvoiceId: coraRec?.coraInvoiceId || null,
           paymentMethod: coraRec?.paymentMethod || null,
           recipient,
-          packageEstimate: estimatePackageFromOrderItems(ord.items),
+          packageEstimate: estimatePackageFromOrderItems(ord.items, shippingPackagesMap),
         };
       });
 
@@ -4879,10 +5198,50 @@ async function startServer() {
         insuranceValue: Number(req.body.insuranceValue ?? 89.9),
         quantity: Number(req.body.quantity ?? 1),
       };
-    } else if (Array.isArray(req.body?.items) && req.body.items.length > 0) {
-      pkg = estimatePackageFromOrderItems(req.body.items.slice(0, 20));
     } else {
-      pkg = estimatePackageFromOrderItems([]);
+      const shippingPackagesMap = await getNormalizedShippingPackagesMap();
+      let activeFlash = null;
+      try {
+        const savedFlash = await db.getStoreSetting(FLASH_SALE_CONFIG_KEY);
+        activeFlash = normalizeFlashSaleState(savedFlash, Date.now());
+      } catch {
+        activeFlash = normalizeFlashSaleState(null, Date.now());
+      }
+      const capybPromo = await getNormalizedCapybPromo();
+      const resolveLivePrice = (prodId, kId, basePrice) => {
+        if (prodId === 'veludo' && kId === 'veludo-20') {
+          return activeFlash.active
+            ? activeFlash.veludoPrice
+            : activeFlash.veludoNormalPrice;
+        }
+        if (prodId === 'madeira' && kId === 'madeira-12') {
+          return activeFlash.active
+            ? activeFlash.madeiraPrice
+            : activeFlash.madeiraNormalPrice;
+        }
+        if (prodId === 'capyb' && kId === 'capyb-1') {
+          return capybPromo.active
+            ? capybPromo.promoPrice
+            : capybPromo.normalPrice;
+        }
+        return basePrice;
+      };
+      const itemsToQuote = Array.isArray(req.body?.items) && req.body.items.length > 0
+        ? req.body.items.slice(0, 20)
+        : [{ productId: 'veludo', kitId: 'veludo-20', qty: 1 }];
+      const built = buildPackageFromOrderItems(
+        itemsToQuote,
+        shippingPackagesMap,
+        resolveLivePrice
+      );
+      if (!built.ok) {
+        res.status(400).json({
+          error: built.error,
+          missingVariation: built.missingVariation,
+        });
+        return;
+      }
+      pkg = built.pkg;
     }
 
     const { width, height, length, weight, insuranceValue, quantity } = pkg;
@@ -4958,10 +5317,19 @@ async function startServer() {
         error: typeof q?.error === 'string' ? sanitizeText(q.error, 140) : null,
       }));
 
+      const packageSummary = {
+        width,
+        height,
+        length,
+        weight,
+        insuranceValue: Number(insuranceValue.toFixed(2)),
+        quantity,
+      };
+
       if (isAdminCaller) {
-        res.json({ sandbox: session.sandbox, quotes });
+        res.json({ sandbox: session.sandbox, quotes, package: packageSummary });
       } else {
-        res.json({ quotes });
+        res.json({ quotes, package: packageSummary });
       }
     } catch (err) {
       console.error('Melhor Envio calculate error:', err?.message || 'failed');
@@ -5064,7 +5432,20 @@ async function startServer() {
       return;
     }
 
-    const orderPkg = estimatePackageFromOrderItems(order.items);
+    const shippingPackagesMap = await getNormalizedShippingPackagesMap();
+    const hasManualVolume =
+      req.body?.volume?.width !== undefined &&
+      req.body?.volume?.height !== undefined &&
+      req.body?.volume?.length !== undefined &&
+      req.body?.volume?.weight !== undefined;
+    const builtOrderPkg = buildPackageFromOrderItems(order.items, shippingPackagesMap);
+    if (!hasManualVolume && !builtOrderPkg.ok) {
+      res.status(400).json({ error: builtOrderPkg.error });
+      return;
+    }
+    const orderPkg = builtOrderPkg.ok
+      ? builtOrderPkg.pkg
+      : { width: 0, height: 0, length: 0, weight: 0 };
     const width = Number(req.body?.volume?.width ?? orderPkg.width);
     const height = Number(req.body?.volume?.height ?? orderPkg.height);
     const length = Number(req.body?.volume?.length ?? orderPkg.length);

@@ -7,8 +7,12 @@ import {
   type MelhorEnvioSender,
 } from '../types/auth';
 
+import AdminShippingSpecsSection from './AdminShippingSpecsSection';
+import type { ShippingPackagesPayload } from '../types/admin';
+
 interface AdminMelhorEnvioTabProps {
   authHeaders: () => Record<string, string>;
+  onShippingPackagesUpdated?: (payload: ShippingPackagesPayload) => void;
 }
 
 interface ShippingQuote {
@@ -49,8 +53,11 @@ const formatDateBR = (iso?: string | null) => {
 
 export default function AdminMelhorEnvioTab({
   authHeaders,
+  onShippingPackagesUpdated,
 }: AdminMelhorEnvioTabProps) {
   const [status, setStatus] = useState<AdminMelhorEnvioStatus | null>(null);
+  const [testQuoteProduct, setTestQuoteProduct] = useState('veludo:veludo-20');
+  const [testQuoteQty, setTestQuoteQty] = useState('1');
   const [loadingStatus, setLoadingStatus] = useState(false);
   const [connecting, setConnecting] = useState(false);
   const [savingSender, setSavingSender] = useState(false);
@@ -438,6 +445,17 @@ export default function AdminMelhorEnvioTab({
       ...found.recipient,
       stateAbbr: found.recipient.stateAbbr || 'SP',
     });
+    if (found.packageEstimate.missingShippingSpec) {
+      setWidth('');
+      setHeight('');
+      setLength('');
+      setWeight('');
+      setErrorMsg(
+        found.packageEstimate.missingError ||
+          'Uma ou mais variações deste pedido estão sem peso ou medidas cadastrados.'
+      );
+      return;
+    }
     setWidth(String(found.packageEstimate.width));
     setHeight(String(found.packageEstimate.height));
     setLength(String(found.packageEstimate.length));
@@ -677,6 +695,8 @@ export default function AdminMelhorEnvioTab({
     setTestQuoteMsg('');
     setTestQuotes([]);
     setTestingQuote(true);
+    const [tProdId, tKitId] = testQuoteProduct.split(':');
+    const parsedQty = Math.max(1, Math.min(50, Number.parseInt(testQuoteQty, 10) || 1));
     try {
       const resp = await fetch('/api/melhorenvio/calculate', {
         method: 'POST',
@@ -685,7 +705,10 @@ export default function AdminMelhorEnvioTab({
           'Content-Type': 'application/json',
           ...authHeaders(),
         },
-        body: JSON.stringify({ toPostalCode: digits }),
+        body: JSON.stringify({
+          toPostalCode: digits,
+          items: [{ productId: tProdId, kitId: tKitId, qty: parsedQty }],
+        }),
       });
       const data = await resp.json().catch(() => ({}));
       if (!resp.ok || !Array.isArray(data?.quotes)) {
@@ -1230,14 +1253,47 @@ export default function AdminMelhorEnvioTab({
         </button>
       </form>
 
+      {/* 1.5. Peso e medidas exatos por variação */}
+      <AdminShippingSpecsSection
+        authHeaders={authHeaders}
+        onUpdated={onShippingPackagesUpdated}
+      />
+
       {/* 2. Teste rápido de cotação */}
       <form className="me-section" onSubmit={handleQuickQuoteTest}>
         <h3 className="me-section-title">2. Testar cotação rápida</h3>
         <p className="me-helper">
           Testa a consulta real no Melhor Envio usando o CEP de origem salvo
-          acima (referência: 1 Kit 20 Cabides de Veludo). Funciona mesmo sem
-          pedidos cadastrados.
+          acima e o peso/medidas exatos da variação selecionada.
         </p>
+        <div className="field-row">
+          <select
+            className="field-input"
+            aria-label="Variação para teste de cotação"
+            value={testQuoteProduct}
+            onChange={(e) => setTestQuoteProduct(e.target.value)}
+          >
+            <option value="veludo:veludo-10">Veludo Preto · Kit 10 un</option>
+            <option value="veludo:veludo-20">Veludo Preto · Kit 20 un</option>
+            <option value="veludo:veludo-50">Veludo Preto · Kit 50 un</option>
+            <option value="veludo:veludo-100">Veludo Preto · Kit 100 un</option>
+            <option value="madeira:madeira-6">Madeira Natural · Kit 6 un</option>
+            <option value="madeira:madeira-12">Madeira Natural · Kit 12 un</option>
+            <option value="madeira:madeira-24">Madeira Natural · Kit 24 un</option>
+            <option value="madeira:madeira-50">Madeira Natural · Kit 50 un</option>
+            <option value="capyb:capyb-1">Capyb · 1 unidade</option>
+          </select>
+          <input
+            type="number"
+            min={1}
+            max={50}
+            className="field-input tabular"
+            aria-label="Quantidade para teste"
+            value={testQuoteQty}
+            onChange={(e) => setTestQuoteQty(e.target.value)}
+            placeholder="Qtd"
+          />
+        </div>
         <div className="field-row">
           <input
             type="text"
