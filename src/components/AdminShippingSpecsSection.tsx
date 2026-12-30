@@ -153,7 +153,7 @@ export default function AdminShippingSpecsSection({
   };
 
   const groups: Array<{
-    productId: 'veludo' | 'madeira' | 'capyb';
+    productId: 'veludo' | 'madeira';
     title: string;
     items: ShippingPackageSpec[];
   }> = [
@@ -166,11 +166,6 @@ export default function AdminShippingSpecsSection({
       productId: 'madeira' as const,
       title: 'Cabide de Madeira Natural',
       items: variations.filter((v) => v.productId === 'madeira'),
-    },
-    {
-      productId: 'capyb' as const,
-      title: 'Capyb',
-      items: variations.filter((v) => v.productId === 'capyb'),
     },
   ].filter((g) => g.items.length > 0);
 

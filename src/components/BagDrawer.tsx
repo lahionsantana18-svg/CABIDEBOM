@@ -9,7 +9,7 @@ import { type StorePaymentConfig } from '../config/store';
 import type { ShippingPackageSpec } from '../types/admin';
 
 export interface BagItem {
-  productId: 'veludo' | 'madeira' | 'capyb';
+  productId: 'veludo' | 'madeira';
   productName: string;
   kitId: string;
   label: string;
@@ -39,8 +39,8 @@ interface BagDrawerProps {
   userAddresses: CustomerAddress[];
   authToken: string;
   onClose: () => void;
-  onUpdateQty: (productId: 'veludo' | 'madeira' | 'capyb', kitId: string, delta: number) => void;
-  onRemoveItem: (productId: 'veludo' | 'madeira' | 'capyb', kitId: string) => void;
+  onUpdateQty: (productId: 'veludo' | 'madeira', kitId: string, delta: number) => void;
+  onRemoveItem: (productId: 'veludo' | 'madeira', kitId: string) => void;
   onClearBag: () => void;
   onOrderCreated?: (orderCode: string) => void;
 }

@@ -1350,7 +1350,6 @@ const DEFAULT_SHIPPING_PACKAGES = {
   'madeira-12': { weight: 1.83, length: 46, width: 30, height: 16 },
   'madeira-24': { weight: 3.51, length: 46, width: 30, height: 24 },
   'madeira-50': { weight: 7.15, length: 46, width: 30, height: 40 },
-  'capyb-1': { weight: 0.22, length: 20, width: 16, height: 10 },
 };
 
 function parseShippingNumber(raw, min, max, label) {
@@ -1469,7 +1468,7 @@ function buildPackageFromOrderItems(rawItems, packagesMap = DEFAULT_SHIPPING_PAC
 
   for (const it of validItems) {
     const productId = it?.productId;
-    if (productId !== 'veludo' && productId !== 'madeira' && productId !== 'capyb') {
+    if (productId !== 'veludo' && productId !== 'madeira') {
       return {
         ok: false,
         error: 'Produto inválido no cálculo de frete.',
@@ -1653,7 +1652,6 @@ const ORDER_CODE_RE = /^CB\d{4,6}$/;
 const PRODUCT_NAMES = {
   veludo: 'Cabide de Veludo Preto',
   madeira: 'Cabide de Madeira Natural',
-  capyb: 'Capyb',
 };
 
 // Authoritative product & kit pricing catalog (prevents client-side price tampering)
@@ -1669,9 +1667,6 @@ const OFFICIAL_KIT_CATALOG = {
     'madeira-12': { units: 12, price: 99.9, label: 'Kit 12 unidades' },
     'madeira-24': { units: 24, price: 189.9, label: 'Kit 24 unidades' },
     'madeira-50': { units: 50, price: 369.9, label: 'Kit 50 unidades' },
-  },
-  capyb: {
-    'capyb-1': { units: 1, price: 19.9, label: '1 unidade' },
   },
 };
 
@@ -1806,85 +1801,6 @@ function summarizeModerationCounts(list) {
 
 const WHATSAPP_CLICKS_KEY = 'whatsapp_clicks_v1';
 const FLASH_SALE_CONFIG_KEY = 'flash_sale_config_v1';
-const CAPYB_PROMO_KEY = 'capyb_promo_v1';
-const CAPYB_PROMO_DEFAULTS = {
-  enabled: true,
-  promoPrice: 1.0,
-  normalPrice: 19.9,
-  maxPerOrder: 1,
-  stockLimit: 50,
-};
-
-async function countPaidCapybUnits() {
-  try {
-    const orders = await db.listAllOrders();
-    let count = 0;
-    for (const ord of orders) {
-      if (ord.status !== 'paid' && ord.status !== 'delivered') continue;
-      if (!Array.isArray(ord.items)) continue;
-      for (const it of ord.items) {
-        if (it?.productId === 'capyb') {
-          count += Number.isInteger(Number(it.qty)) && Number(it.qty) > 0 ? Number(it.qty) : 0;
-        }
-      }
-    }
-    return count;
-  } catch {
-    return 0;
-  }
-}
-
-async function getNormalizedCapybPromo() {
-  let saved = null;
-  try {
-    saved = await db.getStoreSetting(CAPYB_PROMO_KEY);
-  } catch {
-    saved = null;
-  }
-  const src = saved && typeof saved === 'object' ? saved : {};
-  const enabled =
-    typeof src.enabled === 'boolean' ? src.enabled : CAPYB_PROMO_DEFAULTS.enabled;
-  const promoRaw = Number(src.promoPrice);
-  const promoPrice =
-    Number.isFinite(promoRaw) && promoRaw >= 1 && promoRaw <= 500
-      ? Number(promoRaw.toFixed(2))
-      : CAPYB_PROMO_DEFAULTS.promoPrice;
-  const normalRaw = Number(src.normalPrice);
-  const normalPrice =
-    Number.isFinite(normalRaw) && normalRaw >= promoPrice && normalRaw <= 1000
-      ? Number(normalRaw.toFixed(2))
-      : CAPYB_PROMO_DEFAULTS.normalPrice;
-  const maxRaw = Number(src.maxPerOrder);
-  const maxPerOrder =
-    Number.isInteger(maxRaw) && maxRaw >= 1 && maxRaw <= 10
-      ? maxRaw
-      : CAPYB_PROMO_DEFAULTS.maxPerOrder;
-  const stockLimit =
-    src.stockLimit === null
-      ? null
-      : Number.isInteger(Number(src.stockLimit)) && Number(src.stockLimit) >= 1
-      ? Math.min(10000, Number(src.stockLimit))
-      : CAPYB_PROMO_DEFAULTS.stockLimit;
-
-  const soldCount = await countPaidCapybUnits();
-  const remainingStock =
-    stockLimit === null ? null : Math.max(0, stockLimit - soldCount);
-  const soldOut = stockLimit !== null && remainingStock === 0;
-  const active = enabled && !soldOut;
-
-  return {
-    enabled,
-    active,
-    soldOut,
-    promoPrice,
-    normalPrice,
-    maxPerOrder,
-    stockLimit,
-    soldCount,
-    remainingStock,
-    updatedAt: typeof src.updatedAt === 'string' ? src.updatedAt : null,
-  };
-}
 
 const CORA_PAYMENTS_KEY = 'cora_payments_v1';
 const CORA_WEBHOOK_EVENTS_KEY = 'cora_webhook_events_v1';
@@ -3470,8 +3386,6 @@ async function startServer() {
       activeFlash = normalizeFlashSaleState(null, Date.now());
     }
 
-    const capybPromo = await getNormalizedCapybPromo();
-
     const resolveAuthoritativeKitPrice = (prodId, kId, basePrice) => {
       if (prodId === 'veludo' && kId === 'veludo-20') {
         return activeFlash.active
@@ -3483,18 +3397,13 @@ async function startServer() {
           ? activeFlash.madeiraPrice
           : activeFlash.madeiraNormalPrice;
       }
-      if (prodId === 'capyb' && kId === 'capyb-1') {
-        return capybPromo.active
-          ? capybPromo.promoPrice
-          : capybPromo.normalPrice;
-      }
       return basePrice;
     };
 
     const items = [];
     for (const item of rawItems) {
       const productId = item?.productId;
-      if (productId !== 'veludo' && productId !== 'madeira' && productId !== 'capyb') {
+      if (productId !== 'veludo' && productId !== 'madeira') {
         res.status(400).json({ error: 'Produto inválido no pedido.' });
         return;
       }
@@ -3508,35 +3417,6 @@ async function startServer() {
       if (!Number.isInteger(qty) || qty <= 0 || qty > 50) {
         res.status(400).json({ error: 'Quantidade inválida no pedido.' });
         return;
-      }
-      if (productId === 'capyb') {
-        if (!capybPromo.enabled) {
-          res.status(400).json({
-            error: 'A promoção Capyb está encerrada no momento.',
-          });
-          return;
-        }
-        if (capybPromo.soldOut) {
-          res.status(409).json({
-            error: 'O estoque promocional do Capyb esgotou.',
-          });
-          return;
-        }
-        if (qty > capybPromo.maxPerOrder) {
-          res.status(400).json({
-            error: `Limite de ${capybPromo.maxPerOrder} unidade(s) do Capyb por pedido.`,
-          });
-          return;
-        }
-        if (
-          capybPromo.remainingStock !== null &&
-          qty > capybPromo.remainingStock
-        ) {
-          res.status(409).json({
-            error: `Restam apenas ${capybPromo.remainingStock} unidade(s) promocionais do Capyb.`,
-          });
-          return;
-        }
       }
       const authoritativePrice = resolveAuthoritativeKitPrice(
         productId,
@@ -6137,93 +6017,6 @@ async function startServer() {
     }
   });
 
-  // Capyb R$ 1,00 promotional item routes (public read + admin management)
-  app.get('/api/capyb-promo', async (_req, res) => {
-    res.setHeader('Cache-Control', 'no-store');
-    try {
-      res.json(await getNormalizedCapybPromo());
-    } catch (err) {
-      console.error('Get Capyb promo error:', err?.message || err);
-      res.status(500).json({ error: 'Não foi possível carregar a promoção.' });
-    }
-  });
-
-  app.get('/api/admin/capyb-promo', requireAdmin, async (_req, res) => {
-    res.setHeader('Cache-Control', 'no-store');
-    try {
-      res.json(await getNormalizedCapybPromo());
-    } catch (err) {
-      console.error('Admin get Capyb promo error:', err?.message || err);
-      res.status(500).json({ error: 'Não foi possível carregar a promoção Capyb.' });
-    }
-  });
-
-  app.put('/api/admin/capyb-promo', requireAdmin, writeRateLimiter, async (req, res) => {
-    res.setHeader('Cache-Control', 'no-store');
-    const enabled = Boolean(req.body?.enabled);
-    const promoCheck = parseOfferPrice(
-      req.body?.promoPrice,
-      CAPYB_PROMO_DEFAULTS.promoPrice,
-      500
-    );
-    const normalCheck = parseOfferPrice(
-      req.body?.normalPrice,
-      CAPYB_PROMO_DEFAULTS.normalPrice,
-      1000
-    );
-    if (!promoCheck.ok || promoCheck.value < 1) {
-      res.status(400).json({
-        error: 'Informe um preço promocional válido para o Capyb (mínimo R$ 1,00).',
-      });
-      return;
-    }
-    if (!normalCheck.ok || normalCheck.value < promoCheck.value) {
-      res.status(400).json({
-        error: 'O preço normal deve ser igual ou maior que o preço promocional.',
-      });
-      return;
-    }
-    const maxPerOrderRaw = Number(req.body?.maxPerOrder ?? CAPYB_PROMO_DEFAULTS.maxPerOrder);
-    if (!Number.isInteger(maxPerOrderRaw) || maxPerOrderRaw < 1 || maxPerOrderRaw > 10) {
-      res.status(400).json({
-        error: 'Informe um limite por pedido entre 1 e 10.',
-      });
-      return;
-    }
-    let stockLimit = null;
-    if (
-      req.body?.stockLimit !== null &&
-      req.body?.stockLimit !== undefined &&
-      String(req.body.stockLimit).trim() !== ''
-    ) {
-      const parsedLimit = Number(req.body.stockLimit);
-      if (!Number.isInteger(parsedLimit) || parsedLimit < 1 || parsedLimit > 10000) {
-        res.status(400).json({
-          error: 'Informe um estoque promocional válido (1 a 10.000) ou deixe em branco para ilimitado.',
-        });
-        return;
-      }
-      stockLimit = parsedLimit;
-    }
-
-    try {
-      const record = {
-        enabled,
-        promoPrice: promoCheck.value,
-        normalPrice: normalCheck.value,
-        maxPerOrder: maxPerOrderRaw,
-        stockLimit,
-        updatedAt: new Date().toISOString(),
-      };
-      await db.setStoreSetting(CAPYB_PROMO_KEY, record);
-      auditAdminAction('capyb_promo_update', req, `enabled=${enabled}&price=${promoCheck.value}`);
-      res.json(await getNormalizedCapybPromo());
-    } catch (err) {
-      console.error('Admin update Capyb promo error:', err?.message || err);
-      res.status(500).json({ error: 'Não foi possível salvar a promoção Capyb.' });
-    }
-  });
-
   // Public & Admin per-variation shipping package specs (single source of truth)
   app.get('/api/shipping-packages', async (_req, res) => {
     res.setHeader('Cache-Control', 'no-store');
@@ -7703,7 +7496,6 @@ async function startServer() {
       } catch {
         activeFlash = normalizeFlashSaleState(null, Date.now());
       }
-      const capybPromo = await getNormalizedCapybPromo();
       const resolveLivePrice = (prodId, kId, basePrice) => {
         if (prodId === 'veludo' && kId === 'veludo-20') {
           return activeFlash.active
@@ -7714,11 +7506,6 @@ async function startServer() {
           return activeFlash.active
             ? activeFlash.madeiraPrice
             : activeFlash.madeiraNormalPrice;
-        }
-        if (prodId === 'capyb' && kId === 'capyb-1') {
-          return capybPromo.active
-            ? capybPromo.promoPrice
-            : capybPromo.normalPrice;
         }
         return basePrice;
       };

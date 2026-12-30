@@ -12,7 +12,6 @@ import AdminCancellationsTab from './AdminCancellationsTab';
 import AdminOrdersTab from './AdminOrdersTab';
 import type { AdminReviewsCounts } from '../types/reviews';
 import type {
-  CapybPromoConfig,
   FlashSaleConfig,
   ShippingPackagesPayload,
 } from '../types/admin';
@@ -27,7 +26,6 @@ interface AdminPanelModalProps {
   onAdminLogout: () => void;
   onPublicReviewsChanged?: () => void;
   onFlashSaleUpdated?: (config: FlashSaleConfig) => void;
-  onCapybPromoUpdated?: (config: CapybPromoConfig) => void;
   onShippingPackagesUpdated?: (payload: ShippingPackagesPayload) => void;
 }
 
@@ -54,7 +52,6 @@ export default function AdminPanelModal({
   onAdminLogout,
   onPublicReviewsChanged,
   onFlashSaleUpdated,
-  onCapybPromoUpdated,
   onShippingPackagesUpdated,
 }: AdminPanelModalProps) {
   const [setupStatus, setSetupStatus] = useState<AdminSetupStatus | null>(null);
@@ -703,7 +700,6 @@ export default function AdminPanelModal({
                 <AdminFlashSaleTab
                   authHeaders={authHeaders}
                   onFlashSaleUpdated={onFlashSaleUpdated}
-                  onCapybPromoUpdated={onCapybPromoUpdated}
                 />
               ) : activeTab === 'melhorenvio' ? (
                 <AdminMelhorEnvioTab

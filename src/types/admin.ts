@@ -27,21 +27,8 @@ export interface FlashSaleConfig {
   serverTime?: string;
 }
 
-export interface CapybPromoConfig {
-  enabled: boolean;
-  active: boolean;
-  soldOut: boolean;
-  promoPrice: number;
-  normalPrice: number;
-  maxPerOrder: number;
-  stockLimit: number | null;
-  soldCount: number;
-  remainingStock: number | null;
-  updatedAt: string | null;
-}
-
 export interface ShippingPackageSpec {
-  productId: 'veludo' | 'madeira' | 'capyb';
+  productId: 'veludo' | 'madeira';
   productName: string;
   kitId: string;
   label: string;

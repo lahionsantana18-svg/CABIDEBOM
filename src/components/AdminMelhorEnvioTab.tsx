@@ -1281,7 +1281,6 @@ export default function AdminMelhorEnvioTab({
             <option value="madeira:madeira-12">Madeira Natural · Kit 12 un</option>
             <option value="madeira:madeira-24">Madeira Natural · Kit 24 un</option>
             <option value="madeira:madeira-50">Madeira Natural · Kit 50 un</option>
-            <option value="capyb:capyb-1">Capyb · 1 unidade</option>
           </select>
           <input
             type="number"

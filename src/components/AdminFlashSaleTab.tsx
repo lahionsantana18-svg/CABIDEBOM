@@ -1,10 +1,9 @@
 import { FormEvent, useCallback, useEffect, useState } from 'react';
-import type { CapybPromoConfig, FlashSaleConfig } from '../types/admin';
+import type { FlashSaleConfig } from '../types/admin';
 
 interface AdminFlashSaleTabProps {
   authHeaders: () => Record<string, string>;
   onFlashSaleUpdated?: (config: FlashSaleConfig) => void;
-  onCapybPromoUpdated?: (config: CapybPromoConfig) => void;
 }
 
 const formatBRL = (value: number) =>
@@ -42,7 +41,6 @@ function parsePriceInput(raw: string): number {
 export default function AdminFlashSaleTab({
   authHeaders,
   onFlashSaleUpdated,
-  onCapybPromoUpdated,
 }: AdminFlashSaleTabProps) {
   const [config, setConfig] = useState<FlashSaleConfig | null>(null);
   const [enabled, setEnabled] = useState(false);
@@ -53,17 +51,6 @@ export default function AdminFlashSaleTab({
   const [saving, setSaving] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
   const [successMsg, setSuccessMsg] = useState('');
-
-  // Promoção temporária Capyb (R$ 1,00)
-  const [capyb, setCapyb] = useState<CapybPromoConfig | null>(null);
-  const [capybEnabled, setCapybEnabled] = useState(true);
-  const [capybPromoPriceInput, setCapybPromoPriceInput] = useState('1,00');
-  const [capybNormalPriceInput, setCapybNormalPriceInput] = useState('19,90');
-  const [capybMaxPerOrderInput, setCapybMaxPerOrderInput] = useState('1');
-  const [capybStockLimitInput, setCapybStockLimitInput] = useState('50');
-  const [capybSaving, setCapybSaving] = useState(false);
-  const [capybErrorMsg, setCapybErrorMsg] = useState('');
-  const [capybSuccessMsg, setCapybSuccessMsg] = useState('');
 
   const applyConfig = useCallback((next: FlashSaleConfig) => {
     setConfig(next);
@@ -96,38 +83,9 @@ export default function AdminFlashSaleTab({
     }
   }, [authHeaders, applyConfig]);
 
-  const applyCapyb = useCallback((next: CapybPromoConfig) => {
-    setCapyb(next);
-    setCapybEnabled(Boolean(next.enabled));
-    setCapybPromoPriceInput(formatPriceInput(next.promoPrice));
-    setCapybNormalPriceInput(formatPriceInput(next.normalPrice));
-    setCapybMaxPerOrderInput(String(next.maxPerOrder || 1));
-    setCapybStockLimitInput(
-      next.stockLimit !== null && next.stockLimit !== undefined
-        ? String(next.stockLimit)
-        : ''
-    );
-  }, []);
-
-  const loadCapyb = useCallback(async () => {
-    try {
-      const res = await fetch('/api/admin/capyb-promo', {
-        credentials: 'include',
-        headers: authHeaders(),
-      });
-      const data = await res.json().catch(() => null);
-      if (res.ok && data) {
-        applyCapyb(data as CapybPromoConfig);
-      }
-    } catch {
-      // Keep current values on transient network error
-    }
-  }, [authHeaders, applyCapyb]);
-
   useEffect(() => {
     void loadConfig();
-    void loadCapyb();
-  }, [loadConfig, loadCapyb]);
+  }, [loadConfig]);
 
   const veludoNormal = config?.veludoNormalPrice ?? 119.9;
   const madeiraNormal = config?.madeiraNormalPrice ?? 129.9;
@@ -208,84 +166,11 @@ export default function AdminFlashSaleTab({
     }
   };
 
-  const handleSaveCapyb = async (e: FormEvent) => {
-    e.preventDefault();
-    setCapybErrorMsg('');
-    setCapybSuccessMsg('');
-
-    const promoVal = parsePriceInput(capybPromoPriceInput);
-    const normalVal = parsePriceInput(capybNormalPriceInput);
-    const maxOrderVal = Number.parseInt(capybMaxPerOrderInput, 10);
-    const trimmedStock = capybStockLimitInput.trim();
-    const stockLimitVal = trimmedStock ? Number.parseInt(trimmedStock, 10) : null;
-
-    if (!Number.isFinite(promoVal) || promoVal < 0.01) {
-      setCapybErrorMsg('Informe um preço promocional válido (mínimo R$ 0,01).');
-      return;
-    }
-    if (!Number.isFinite(normalVal) || normalVal < promoVal) {
-      setCapybErrorMsg('O preço normal deve ser igual ou maior que o promocional.');
-      return;
-    }
-    if (!Number.isInteger(maxOrderVal) || maxOrderVal < 1 || maxOrderVal > 50) {
-      setCapybErrorMsg('O limite por pedido deve ser entre 1 e 50 unidades.');
-      return;
-    }
-    if (
-      stockLimitVal !== null &&
-      (!Number.isInteger(stockLimitVal) || stockLimitVal < 0)
-    ) {
-      setCapybErrorMsg('O estoque promocional deve ser um número inteiro ou em branco.');
-      return;
-    }
-
-    setCapybSaving(true);
-    try {
-      const res = await fetch('/api/admin/capyb-promo', {
-        method: 'PUT',
-        credentials: 'include',
-        headers: {
-          'Content-Type': 'application/json',
-          ...authHeaders(),
-        },
-        body: JSON.stringify({
-          enabled: capybEnabled,
-          promoPrice: promoVal,
-          normalPrice: normalVal,
-          maxPerOrder: maxOrderVal,
-          stockLimit: stockLimitVal,
-        }),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        setCapybErrorMsg(
-          data?.error || 'Não foi possível salvar a promoção Capyb.'
-        );
-        return;
-      }
-      const saved = data as CapybPromoConfig;
-      applyCapyb(saved);
-      onCapybPromoUpdated?.(saved);
-      setCapybSuccessMsg(
-        saved.active
-          ? `Promoção Capyb ativa no site por ${formatBRL(saved.promoPrice)}.`
-          : saved.soldOut
-          ? 'Salvo. Estoque promocional esgotado — item pausado no site.'
-          : 'Promoção Capyb desligada e removida da vitrine.'
-      );
-    } catch {
-      setCapybErrorMsg('Erro de conexão ao salvar a promoção Capyb.');
-    } finally {
-      setCapybSaving(false);
-    }
-  };
-
   if (loading && !config) {
     return <p className="me-helper">Carregando oferta relâmpago...</p>;
   }
 
   return (
-    <div className="admin-flash-stack">
     <form className="admin-flash-form" onSubmit={handleSave}>
       <div className="admin-flash-status-card">
         <div>
@@ -410,138 +295,5 @@ export default function AdminFlashSaleTab({
         {saving ? 'Salvando...' : 'Salvar oferta relâmpago'}
       </button>
     </form>
-
-    <form className="admin-flash-form admin-capyb-card" onSubmit={handleSaveCapyb}>
-      <div className="admin-flash-status-card">
-        <div>
-          <h3 className="me-section-title">Promoção Capyb (teste / lançamento)</h3>
-          <p className="me-helper">
-            {capyb?.active
-              ? `Ativa na vitrine por ${formatBRL(capyb.promoPrice)} · ${capyb.soldCount} pago(s)${
-                  capyb.remainingStock !== null
-                    ? ` · ${capyb.remainingStock} restante(s)`
-                    : ' · estoque ilimitado'
-                }`
-              : capyb?.soldOut
-              ? 'Estoque promocional esgotado.'
-              : 'Desativada — o item Capyb não aparece na vitrine.'}
-          </p>
-        </div>
-
-        <button
-          type="button"
-          role="switch"
-          aria-checked={capybEnabled}
-          className={`admin-toggle-btn${capybEnabled ? ' is-on' : ''}`}
-          onClick={() => {
-            setCapybEnabled((prev) => !prev);
-            setCapybSuccessMsg('');
-          }}
-        >
-          <span className="admin-toggle-dot" aria-hidden="true" />
-          <span>{capybEnabled ? 'Promoção ligada' : 'Promoção desligada'}</span>
-        </button>
-      </div>
-
-      <div className="field-row">
-        <div className="field-group">
-          <label className="field-label" htmlFor="capyb-promo-price">
-            Preço promocional (R$)
-          </label>
-          <input
-            id="capyb-promo-price"
-            type="text"
-            inputMode="decimal"
-            className="field-input tabular"
-            value={capybPromoPriceInput}
-            onChange={(e) => {
-              setCapybPromoPriceInput(e.target.value);
-              setCapybSuccessMsg('');
-            }}
-            placeholder="1,00"
-            required
-          />
-        </div>
-        <div className="field-group">
-          <label className="field-label" htmlFor="capyb-normal-price">
-            Preço normal (R$)
-          </label>
-          <input
-            id="capyb-normal-price"
-            type="text"
-            inputMode="decimal"
-            className="field-input tabular"
-            value={capybNormalPriceInput}
-            onChange={(e) => {
-              setCapybNormalPriceInput(e.target.value);
-              setCapybSuccessMsg('');
-            }}
-            placeholder="19,90"
-            required
-          />
-        </div>
-      </div>
-
-      <div className="field-row">
-        <div className="field-group">
-          <label className="field-label" htmlFor="capyb-max-order">
-            Limite por pedido
-          </label>
-          <input
-            id="capyb-max-order"
-            type="number"
-            min="1"
-            max="50"
-            step="1"
-            className="field-input tabular"
-            value={capybMaxPerOrderInput}
-            onChange={(e) => {
-              setCapybMaxPerOrderInput(e.target.value);
-              setCapybSuccessMsg('');
-            }}
-            required
-          />
-        </div>
-        <div className="field-group">
-          <label className="field-label" htmlFor="capyb-stock-limit">
-            Estoque promocional (em branco = ilimitado)
-          </label>
-          <input
-            id="capyb-stock-limit"
-            type="number"
-            min="0"
-            step="1"
-            className="field-input tabular"
-            value={capybStockLimitInput}
-            onChange={(e) => {
-              setCapybStockLimitInput(e.target.value);
-              setCapybSuccessMsg('');
-            }}
-            placeholder="50"
-          />
-        </div>
-      </div>
-
-      <p className="me-helper">
-        Para encerrar o teste depois, basta desligar o botão acima e salvar (ou
-        ajustar o preço promocional para o preço normal).
-      </p>
-
-      {capybErrorMsg && (
-        <p className="checkout-error" role="alert">
-          {capybErrorMsg}
-        </p>
-      )}
-      {capybSuccessMsg && (
-        <div className="review-success-banner" role="status">
-          {capybSuccessMsg}
-        </div>
-      )}
-
-      <button type="submit" className="btn btn-primary btn-full" disabled={capybSaving}>
-        {capybSaving ? 'Salvando...' : 'Salvar promoção Capyb'}
-      </button>
-    </form>
-    </div>
   );
 }
