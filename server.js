@@ -3874,6 +3874,139 @@ async function startServer() {
     return riskFlags;
   }
 
+  const PIX_KEY_TYPES = new Set(['cpf', 'email', 'phone', 'evp']);
+  const PT_NAME_STOPWORDS = new Set(['de', 'da', 'do', 'das', 'dos', 'e']);
+
+  function isValidCpfDigits(digits) {
+    if (!/^\d{11}$/.test(digits)) return false;
+    if (/^(\d)\1{10}$/.test(digits)) return false;
+    let sum = 0;
+    for (let i = 0; i < 9; i++) sum += Number(digits[i]) * (10 - i);
+    let check = (sum * 10) % 11;
+    if (check === 10) check = 0;
+    if (check !== Number(digits[9])) return false;
+    sum = 0;
+    for (let i = 0; i < 10; i++) sum += Number(digits[i]) * (11 - i);
+    check = (sum * 10) % 11;
+    if (check === 10) check = 0;
+    return check === Number(digits[10]);
+  }
+
+  function validateRefundPixDetails(rawType, rawKey, rawHolderName) {
+    const type = String(rawType ?? '').trim().toLowerCase();
+    const keyInput = String(rawKey ?? '').trim();
+    const holderName = sanitizeText(String(rawHolderName ?? '').replace(/\s+/g, ' ').trim(), 120);
+
+    if (!PIX_KEY_TYPES.has(type)) {
+      return { ok: false, error: 'Escolha o tipo da chave Pix (CPF, e-mail, telefone ou chave aleatória).' };
+    }
+    if (!holderName || holderName.length < 5 || holderName.split(/\s+/).length < 2) {
+      return { ok: false, error: 'Informe o nome completo do titular da chave Pix (nome e sobrenome).' };
+    }
+    if (!keyInput) {
+      return { ok: false, error: 'Informe a chave Pix para receber o reembolso.' };
+    }
+
+    let normalizedKey = '';
+    if (type === 'cpf') {
+      const digits = keyInput.replace(/\D/g, '');
+      if (!isValidCpfDigits(digits)) {
+        return { ok: false, error: 'Informe um CPF válido com 11 dígitos para a chave Pix.' };
+      }
+      normalizedKey = digits;
+    } else if (type === 'email') {
+      const email = keyInput.toLowerCase();
+      if (email.length > 160 || !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) {
+        return { ok: false, error: 'Informe um e-mail válido para a chave Pix.' };
+      }
+      normalizedKey = email;
+    } else if (type === 'phone') {
+      let digits = keyInput.replace(/\D/g, '');
+      if ((digits.length === 12 || digits.length === 13) && digits.startsWith('55')) {
+        digits = digits.slice(2);
+      }
+      if (!/^\d{10,11}$/.test(digits)) {
+        return { ok: false, error: 'Informe um telefone válido com DDD (ex.: (11) 99999-9999).' };
+      }
+      const ddd = Number(digits.slice(0, 2));
+      if (ddd < 11 || ddd > 99 || /^(\d)\1+$/.test(digits)) {
+        return { ok: false, error: 'Informe um número de telefone com DDD válido.' };
+      }
+      normalizedKey = `+55${digits}`;
+    } else if (type === 'evp') {
+      const uuid = keyInput.toLowerCase();
+      if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(uuid)) {
+        return {
+          ok: false,
+          error: 'Informe uma chave aleatória válida (formato 00000000-0000-0000-0000-000000000000).',
+        };
+      }
+      normalizedKey = uuid;
+    }
+
+    return {
+      ok: true,
+      type,
+      key: normalizedKey,
+      maskedKey: maskPixKey(type, normalizedKey),
+      holderName,
+    };
+  }
+
+  function maskPixKey(type, normalizedKey) {
+    const k = String(normalizedKey ?? '').trim();
+    if (!k) return '••••';
+    if (type === 'cpf') {
+      const d = k.replace(/\D/g, '');
+      return d.length >= 2 ? `***.***.***-${d.slice(-2)}` : '***.***.***-**';
+    }
+    if (type === 'phone') {
+      const d = k.replace(/\D/g, '');
+      return d.length >= 4 ? `(**) *****-${d.slice(-4)}` : '(**) *****-****';
+    }
+    if (type === 'email') {
+      const parts = k.split('@');
+      if (parts.length !== 2) return '***@***';
+      const [local, domain] = parts;
+      const shown = local.length > 2 ? local.slice(0, 2) : local.slice(0, 1);
+      const domParts = domain.split('.');
+      const tld = domParts.length > 1 ? `.${domParts[domParts.length - 1]}` : '';
+      return `${shown}***@***${tld}`;
+    }
+    // evp
+    return k.length >= 4 ? `****-****-****-${k.slice(-4)}` : '****-****-****-****';
+  }
+
+  function tokenizePersonName(raw) {
+    return String(raw ?? '')
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase()
+      .replace(/[^a-z\s]/g, ' ')
+      .split(/\s+/)
+      .filter((t) => t.length >= 2 && !PT_NAME_STOPWORDS.has(t));
+  }
+
+  function checkPixHolderNameMismatch(holderName, buyerFullName, orderFirstName) {
+    const holderTokens = tokenizePersonName(holderName);
+    const fullBuyerTokens = tokenizePersonName(buyerFullName);
+    if (holderTokens.length === 0) return { mismatch: false, buyerNameForCheck: null };
+
+    if (fullBuyerTokens.length >= 2) {
+      const buyerSet = new Set(fullBuyerTokens);
+      const overlap = holderTokens.filter((t) => buyerSet.has(t)).length;
+      const firstMatches = holderTokens[0] === fullBuyerTokens[0];
+      const ratio = overlap / Math.min(holderTokens.length, fullBuyerTokens.length);
+      const mismatch = overlap === 0 || (!firstMatches && ratio < 0.5);
+      return { mismatch, buyerNameForCheck: sanitizeText(buyerFullName, 120) };
+    }
+
+    const firstTokens = tokenizePersonName(orderFirstName || buyerFullName);
+    if (firstTokens.length === 0) return { mismatch: false, buyerNameForCheck: null };
+    const mismatch = !holderTokens.includes(firstTokens[0]);
+    return { mismatch, buyerNameForCheck: sanitizeText(orderFirstName || buyerFullName, 80) };
+  }
+
   async function loadRefundHistoryList() {
     try {
       const raw = await db.getStoreSetting(ORDER_REFUND_HISTORY_KEY);
@@ -3899,6 +4032,8 @@ async function startServer() {
           paidAt: patch?.paidAt || null,
           refundedAt: patch?.refundedAt || null,
           coraInvoiceId: patch?.coraInvoiceId || null,
+          pixKeyType: patch?.pixKeyType || null,
+          pixKeyMasked: patch?.pixKeyMasked || null,
           riskFlags: Array.isArray(patch?.riskFlags) ? patch.riskFlags : [],
           note: patch?.note || '',
           updatedAt: nowIso,
@@ -4114,15 +4249,52 @@ async function startServer() {
       const nowIso = new Date().toISOString();
       const coraRec = coraMap[code] || null;
 
-      // Paid order: NEVER refund automatically via fake API — register exact amount, risk alerts & Melhor Envio cart removal
+      // Paid order: require validated Pix key before completing cancellation request (no automatic bank refund)
       if (order.status === 'paid') {
+        const hasPixInput = Boolean(
+          String(req.body?.pixKeyType ?? '').trim() ||
+            String(req.body?.pixKey ?? '').trim() ||
+            String(req.body?.pixHolderName ?? '').trim()
+        );
+        const exactPaidAmount = computeExactPaidAmount(order, coraRec);
+        if (!hasPixInput) {
+          res.json({
+            ok: true,
+            outcome: 'pix_key_required',
+            orderCode: code,
+            exactPaidAmount,
+            message:
+              'Identificamos que este pedido já foi pago e ainda não foi enviado. Informe sua chave Pix abaixo para receber o reembolso.',
+          });
+          return;
+        }
+
+        const pixValidation = validateRefundPixDetails(
+          req.body?.pixKeyType,
+          req.body?.pixKey,
+          req.body?.pixHolderName
+        );
+        if (!pixValidation.ok) {
+          res.status(400).json({
+            code: 'INVALID_PIX_KEY',
+            error: pixValidation.error,
+          });
+          return;
+        }
+
+        const buyerName = savedRecipient?.name || customer?.fullName || order.firstName || '';
+        const nameCheck = checkPixHolderNameMismatch(
+          pixValidation.holderName,
+          buyerName,
+          order.firstName
+        );
+
         let meCancelResult = { attempted: false, ok: true, error: null };
         try {
           meCancelResult = await cancelMelhorEnvioShipmentForOrder(code, { onlyCart: true });
         } catch (meErr) {
           meCancelResult = { attempted: true, ok: false, error: meErr?.message || 'Falha ao remover do carrinho do Melhor Envio.' };
         }
-        const exactPaidAmount = computeExactPaidAmount(order, coraRec);
         const contactHash = hashContactFingerprint(rawContact, contactType);
         const riskFlags = evaluateRefundRiskAlerts({
           amount: exactPaidAmount,
@@ -4142,6 +4314,15 @@ async function startServer() {
           exactPaidAmount,
           paidAt: coraRec?.paidAt || null,
           coraInvoiceId: coraRec?.coraInvoiceId || null,
+          refundPix: {
+            type: pixValidation.type,
+            key: pixValidation.key,
+            maskedKey: pixValidation.maskedKey,
+            holderName: pixValidation.holderName,
+            holderNameMismatch: nameCheck.mismatch,
+            buyerNameForCheck: nameCheck.buyerNameForCheck,
+            erasedAt: null,
+          },
           riskFlags,
           highValueAlert: riskFlags.includes('high_value'),
           repeatedCancelsAlert: riskFlags.includes('repeated_cancellations'),
@@ -4159,14 +4340,19 @@ async function startServer() {
           requestedAt: nowIso,
           paidAt: coraRec?.paidAt || null,
           coraInvoiceId: coraRec?.coraInvoiceId || null,
+          pixKeyType: pixValidation.type,
+          pixKeyMasked: pixValidation.maskedKey,
           riskFlags,
-          note: riskFlags.length > 0 ? 'Requer conferência de segurança antes de devolver no app da Cora.' : 'Aguardando devolução no app da Cora.',
+          note: riskFlags.length > 0 ? 'Requer conferência de segurança antes do reembolso via Pix.' : 'Aguardando devolução via Pix para a chave informada.',
         });
+        // Never log raw Pix key or holder name
         console.log(
           '[ORDER_CANCEL_REQUESTED_PAID]',
           JSON.stringify({
             orderCode: code,
             exactPaidAmount,
+            pixKeyType: pixValidation.type,
+            holderNameMismatch: nameCheck.mismatch,
             riskFlags,
             coraInvoiceId: coraRec?.coraInvoiceId || null,
             meCancelAttempted: meCancelResult.attempted,
@@ -4179,7 +4365,7 @@ async function startServer() {
           orderCode: code,
           status: 'cancelled',
           message:
-            'Cancelado — reembolso em andamento. Recebemos seu pedido de cancelamento e vamos devolver o valor para o mesmo Pix usado no pagamento.',
+            'Cancelado — reembolso em andamento. Recebemos seu pedido e vamos devolver o valor pago por Pix para a chave informada.',
         });
         return;
       }
@@ -4193,13 +4379,47 @@ async function startServer() {
         if (coraResult.alreadyPaid) {
           // Race condition safeguard: Cora reports invoice was already paid
           await db.updateOrderStatus(code, 'paid');
+          const exactPaidAmount = computeExactPaidAmount(order, coraRec);
+          const hasPixInput = Boolean(
+            String(req.body?.pixKeyType ?? '').trim() ||
+              String(req.body?.pixKey ?? '').trim() ||
+              String(req.body?.pixHolderName ?? '').trim()
+          );
+          if (!hasPixInput) {
+            res.json({
+              ok: true,
+              outcome: 'pix_key_required',
+              orderCode: code,
+              exactPaidAmount,
+              message:
+                'Identificamos que seu Pix acabou de ser confirmado. Informe sua chave Pix abaixo para receber o reembolso.',
+            });
+            return;
+          }
+          const pixValidation = validateRefundPixDetails(
+            req.body?.pixKeyType,
+            req.body?.pixKey,
+            req.body?.pixHolderName
+          );
+          if (!pixValidation.ok) {
+            res.status(400).json({
+              code: 'INVALID_PIX_KEY',
+              error: pixValidation.error,
+            });
+            return;
+          }
+          const buyerName = savedRecipient?.name || customer?.fullName || order.firstName || '';
+          const nameCheck = checkPixHolderNameMismatch(
+            pixValidation.holderName,
+            buyerName,
+            order.firstName
+          );
           let meCancelResult = { attempted: false, ok: true, error: null };
           try {
             meCancelResult = await cancelMelhorEnvioShipmentForOrder(code, { onlyCart: true });
           } catch (meErr) {
             meCancelResult = { attempted: true, ok: false, error: meErr?.message || 'Falha ao remover do carrinho do Melhor Envio.' };
           }
-          const exactPaidAmount = computeExactPaidAmount(order, coraRec);
           const contactHash = hashContactFingerprint(rawContact, contactType);
           const riskFlags = evaluateRefundRiskAlerts({
             amount: exactPaidAmount,
@@ -4219,6 +4439,15 @@ async function startServer() {
             exactPaidAmount,
             paidAt: coraRec?.paidAt || nowIso,
             coraInvoiceId: coraRec?.coraInvoiceId || null,
+            refundPix: {
+              type: pixValidation.type,
+              key: pixValidation.key,
+              maskedKey: pixValidation.maskedKey,
+              holderName: pixValidation.holderName,
+              holderNameMismatch: nameCheck.mismatch,
+              buyerNameForCheck: nameCheck.buyerNameForCheck,
+              erasedAt: null,
+            },
             riskFlags,
             highValueAlert: riskFlags.includes('high_value'),
             repeatedCancelsAlert: riskFlags.includes('repeated_cancellations'),
@@ -4236,8 +4465,10 @@ async function startServer() {
             requestedAt: nowIso,
             paidAt: coraRec?.paidAt || nowIso,
             coraInvoiceId: coraRec?.coraInvoiceId || null,
+            pixKeyType: pixValidation.type,
+            pixKeyMasked: pixValidation.maskedKey,
             riskFlags,
-            note: 'Pix identificado como pago no instante do cancelamento; aguardando devolução no app da Cora.',
+            note: 'Pix identificado como pago no instante do cancelamento; aguardando devolução via Pix.',
           });
           res.json({
             ok: true,
@@ -4245,7 +4476,7 @@ async function startServer() {
             orderCode: code,
             status: 'cancelled',
             message:
-              'Cancelado — reembolso em andamento. Identificamos seu pagamento e vamos devolver o valor para o mesmo Pix usado na compra.',
+              'Cancelado — reembolso em andamento. Identificamos seu pagamento e vamos devolver o valor por Pix para a chave informada.',
           });
           return;
         }
@@ -4427,12 +4658,30 @@ async function startServer() {
         ? Number(Number(current.exactPaidAmount).toFixed(2))
         : computeExactPaidAmount(order, coraRec);
 
+      const existingPix = current.refundPix && typeof current.refundPix === 'object'
+        ? current.refundPix
+        : null;
+      const sanitizedPixAfterRefund = existingPix
+        ? {
+            type: existingPix.type || null,
+            key: null, // Permanently erase full Pix key after refund is confirmed
+            maskedKey:
+              existingPix.maskedKey ||
+              maskPixKey(existingPix.type, existingPix.key || ''),
+            holderName: existingPix.holderName || '',
+            holderNameMismatch: Boolean(existingPix.holderNameMismatch),
+            buyerNameForCheck: existingPix.buyerNameForCheck || null,
+            erasedAt: existingPix.erasedAt || nowIso,
+          }
+        : null;
+
       cancellationsMap[code] = {
         ...current,
         status: isPaidRefund ? 'refunded' : 'resolved',
         resolvedAt: nowIso,
         refundedAt: isPaidRefund ? nowIso : null,
         exactPaidAmount: isPaidRefund ? exactPaidAmount : null,
+        ...(sanitizedPixAfterRefund ? { refundPix: sanitizedPixAfterRefund } : {}),
         needsManualRefund: false,
         needsAdminAttention: false,
       };
@@ -4447,8 +4696,10 @@ async function startServer() {
           paidAt: current.paidAt || coraRec?.paidAt || null,
           refundedAt: nowIso,
           coraInvoiceId: current.coraInvoiceId || coraRec?.coraInvoiceId || null,
+          pixKeyType: sanitizedPixAfterRefund?.type || null,
+          pixKeyMasked: sanitizedPixAfterRefund?.maskedKey || null,
           riskFlags: Array.isArray(current.riskFlags) ? current.riskFlags : [],
-          note: 'Reembolso confirmado pelo administrador após devolução no app da Cora.',
+          note: 'Reembolso confirmado pelo administrador. Chave Pix mascarada.',
         });
       }
 

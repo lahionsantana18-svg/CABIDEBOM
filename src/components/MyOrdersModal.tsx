@@ -536,9 +536,9 @@ export default function MyOrdersModal({
                   </p>
                   <p className="me-helper">
                     {order.cancellationStatus === 'refund_pending'
-                      ? 'Recebemos seu cancelamento e vamos devolver o valor pago para o mesmo Pix usado na compra. Assim que concluirmos no banco, atualizaremos aqui.'
+                      ? 'Recebemos seu cancelamento e vamos devolver o valor pago por Pix para a chave informada. Assim que concluirmos a transferência, atualizaremos aqui.'
                       : order.cancellationStatus === 'refunded'
-                      ? 'Este pedido foi cancelado e o reembolso foi concluído para o mesmo Pix usado na compra.'
+                      ? 'Este pedido foi cancelado e o reembolso por Pix foi concluído para a chave informada.'
                       : 'Este pedido foi cancelado. Se tiver qualquer dúvida, fale com a gente pelo WhatsApp.'}
                   </p>
                 </div>

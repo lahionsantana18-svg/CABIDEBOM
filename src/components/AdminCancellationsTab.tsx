@@ -8,8 +8,20 @@ export interface RefundHistoryEntry {
   paidAt: string | null;
   refundedAt: string | null;
   coraInvoiceId: string | null;
+  pixKeyType?: 'cpf' | 'email' | 'phone' | 'evp' | null;
+  pixKeyMasked?: string | null;
   riskFlags: string[];
   note: string;
+}
+
+export interface RefundPixInfo {
+  type: 'cpf' | 'email' | 'phone' | 'evp' | null;
+  key: string | null;
+  maskedKey: string | null;
+  holderName: string;
+  holderNameMismatch?: boolean;
+  buyerNameForCheck?: string | null;
+  erasedAt?: string | null;
 }
 
 export interface AdminCancellationRow {
@@ -37,6 +49,7 @@ export interface AdminCancellationRow {
     exactPaidAmount?: number | null;
     paidAt?: string | null;
     coraInvoiceId?: string | null;
+    refundPix?: RefundPixInfo | null;
     riskFlags?: string[];
     highValueAlert?: boolean;
     repeatedCancelsAlert?: boolean;
@@ -78,6 +91,17 @@ const formatRiskLabel = (flag: string) => {
   if (flag === 'repeated_cancellations') return 'Cancelamentos repetidos (24h)';
   return flag;
 };
+
+const formatPixKeyTypeLabel = (type?: string | null) => {
+  if (type === 'cpf') return 'CPF';
+  if (type === 'email') return 'E-mail';
+  if (type === 'phone') return 'Telefone';
+  if (type === 'evp') return 'Chave aleatória';
+  return 'Pix';
+};
+
+const formatAmountPlainBR = (value: number) =>
+  Number(value || 0).toFixed(2).replace('.', ',');
 
 export default function AdminCancellationsTab({
   authHeaders,
@@ -201,11 +225,11 @@ export default function AdminCancellationsTab({
     }
   };
 
-  const handleCopyInvoiceId = async (invoiceId: string) => {
+  const handleCopyText = async (key: string, value: string) => {
     try {
-      await navigator.clipboard.writeText(invoiceId);
-      setCopiedId(invoiceId);
-      window.setTimeout(() => setCopiedId((prev) => (prev === invoiceId ? null : prev)), 2500);
+      await navigator.clipboard.writeText(value);
+      setCopiedId(key);
+      window.setTimeout(() => setCopiedId((prev) => (prev === key ? null : prev)), 2500);
     } catch {
       // Clipboard unavailable
     }
@@ -225,10 +249,12 @@ export default function AdminCancellationsTab({
     <div className="admin-summary-wrap">
       <div className="admin-detail-head">
         <div>
-          <h3 className="me-section-title">Cancelamentos e reembolsos (Cora)</h3>
+          <h3 className="me-section-title">Cancelamentos e reembolsos (Pix)</h3>
           <p className="me-helper">
-            A API pública da Cora não devolve Pix pago automaticamente. Quando um
-            pedido pago for cancelado, devolva pelo app da Cora (<strong>Extrato → Devolver pagamento Pix</strong> — não precisa pedir a chave do cliente) e confirme abaixo.
+            Quando um pedido pago é cancelado, o cliente informa a chave Pix para
+            receber o reembolso. Confira o titular e o valor exato pago, faça o Pix
+            no app do banco e clique em <strong>Confirmar reembolso concluído</strong>{' '}
+            para mascarar e apagar a chave completa.
           </p>
         </div>
         <button
@@ -337,10 +363,78 @@ export default function AdminCancellationsTab({
                   {c?.wasPaid ? (
                     <div className="admin-order-me-box">
                       <p className="me-helper tabular">
-                        <strong>Dados para devolver no app da Cora:</strong> valor exato{' '}
+                        <strong>Valor exato pago:</strong>{' '}
                         <strong>{formatBRL(exactAmount)}</strong>
                         {paidAtDisplay ? ` · pago em ${formatDateTimeBR(paidAtDisplay)}` : ''}
                       </p>
+
+                      {c.refundPix ? (
+                        <>
+                          <p className="me-helper">
+                            <strong>Titular informado:</strong>{' '}
+                            {c.refundPix.holderName || '—'}
+                          </p>
+                          {c.refundPix.holderNameMismatch && (
+                            <p className="checkout-error" role="status">
+                              Atenção: o nome do titular parece diferente do nome da compra
+                              {c.refundPix.buyerNameForCheck
+                                ? ` (${c.refundPix.buyerNameForCheck})`
+                                : ''}
+                              . Confira com cuidado antes de pagar.
+                            </p>
+                          )}
+                          <p className="me-helper tabular">
+                            <strong>Tipo da chave:</strong>{' '}
+                            {formatPixKeyTypeLabel(c.refundPix.type)} ·{' '}
+                            <strong>Chave Pix:</strong>{' '}
+                            {c.refundPix.key && !isRefunded
+                              ? c.refundPix.key
+                              : c.refundPix.maskedKey || '••••'}
+                          </p>
+                          {!isRefunded && c.refundPix.key ? (
+                            <div className="admin-toolbar-actions">
+                              <button
+                                type="button"
+                                className="btn btn-primary me-compact-btn"
+                                onClick={() =>
+                                  void handleCopyText(
+                                    `pix-${ord.orderCode}`,
+                                    c.refundPix!.key!
+                                  )
+                                }
+                              >
+                                {copiedId === `pix-${ord.orderCode}`
+                                  ? 'Chave copiada!'
+                                  : 'Copiar chave Pix'}
+                              </button>
+                              <button
+                                type="button"
+                                className="btn btn-ghost me-compact-btn"
+                                onClick={() =>
+                                  void handleCopyText(
+                                    `val-${ord.orderCode}`,
+                                    formatAmountPlainBR(exactAmount)
+                                  )
+                                }
+                              >
+                                {copiedId === `val-${ord.orderCode}`
+                                  ? 'Valor copiado!'
+                                  : 'Copiar valor'}
+                              </button>
+                            </div>
+                          ) : (
+                            <p className="me-helper">
+                              Chave Pix removida e mascarada após confirmação do reembolso.
+                            </p>
+                          )}
+                        </>
+                      ) : (
+                        <p className="me-helper">
+                          Este cancelamento foi registrado sem chave Pix informada.
+                          {!isRefunded && ' Confira o comprovante no app da Cora ou confirme a chave com o cliente pelo WhatsApp.'}
+                        </p>
+                      )}
+
                       {invoiceId && (
                         <div className="cora-id-row">
                           <span className="cora-id-value tabular">
@@ -348,9 +442,11 @@ export default function AdminCancellationsTab({
                             <button
                               type="button"
                               className="btn btn-ghost me-compact-btn"
-                              onClick={() => void handleCopyInvoiceId(invoiceId)}
+                              onClick={() =>
+                                void handleCopyText(`inv-${invoiceId}`, invoiceId)
+                              }
                             >
-                              {copiedId === invoiceId ? 'Copiado!' : 'Copiar ID'}
+                              {copiedId === `inv-${invoiceId}` ? 'Copiado!' : 'Copiar ID'}
                             </button>
                           </span>
                         </div>
@@ -358,7 +454,7 @@ export default function AdminCancellationsTab({
                       <p className="me-helper">
                         {isRefunded
                           ? `Reembolso confirmado em ${formatDateTimeBR(c.refundedAt || c.resolvedAt)}.`
-                          : 'Abra o app da Cora → Extrato → toque nesse Pix → "Devolver pagamento Pix". Depois clique em confirmar abaixo.'}
+                          : 'Faça o Pix pelo app do banco usando a chave e o valor exato acima. Depois clique em confirmar abaixo.'}
                       </p>
                     </div>
                   ) : (
@@ -422,6 +518,11 @@ export default function AdminCancellationsTab({
                   <tr key={`${item.orderCode}-${item.requestedAt}`}>
                     <td className="tabular">
                       <strong>#{item.orderCode}</strong>
+                      {item.pixKeyMasked && (
+                        <div className="me-helper">
+                          {formatPixKeyTypeLabel(item.pixKeyType)}: {item.pixKeyMasked}
+                        </div>
+                      )}
                       {item.riskFlags?.length > 0 && (
                         <div className="me-helper">
                           Alerta: {item.riskFlags.map(formatRiskLabel).join(', ')}
