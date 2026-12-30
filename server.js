@@ -14,7 +14,12 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { WebSocket, WebSocketServer } from 'ws';
 import { db, getDatabaseMode, initDatabase } from './server/db.js';
-import { isMailerConfigured, sendPasswordResetEmail } from './server/mailer.js';
+import {
+  isMailerConfigured,
+  sendOrderCreatedEmail,
+  sendOrderLookupCodeEmail,
+  sendPasswordResetEmail,
+} from './server/mailer.js';
 import {
   cancelCoraInvoice,
   createCoraInvoice,
@@ -3685,6 +3690,39 @@ async function startServer() {
             dueDate: invoice.dueDate,
           },
         });
+
+        // Non-blocking order number email (never delays or breaks Pix/checkout response)
+        if (isMailerConfigured()) {
+          const recipientEmail = String(recipientSnapshot?.email ?? '').trim();
+          const emailTotal =
+            Number.isFinite(Number(invoice.totalAmountCents)) &&
+            Number(invoice.totalAmountCents) > 0
+              ? Number((Number(invoice.totalAmountCents) / 100).toFixed(2))
+              : computedTotal;
+          if (recipientEmail && recipientEmail.includes('@')) {
+            void sendOrderCreatedEmail({
+              to: recipientEmail,
+              fullName: recipientSnapshot?.name || firstName,
+              orderCode: code,
+              items,
+              total: emailTotal,
+            })
+              .then((mailRes) => {
+                if (mailRes?.sent) {
+                  console.log('[ORDER_CONFIRMATION_EMAIL_SENT]', JSON.stringify({ orderCode: code }));
+                }
+              })
+              .catch((mailErr) => {
+                console.error(
+                  '[ORDER_CONFIRMATION_EMAIL_FAILED]',
+                  JSON.stringify({
+                    orderCode: code,
+                    message: mailErr?.message || 'SMTP_ERROR',
+                  })
+                );
+              });
+          }
+        }
       } catch (coraErr) {
         console.error(
           'Cora create invoice failed:',
@@ -3784,6 +3822,12 @@ async function startServer() {
   // Self-service order cancellation (no login required: order code + purchase email or phone)
   const ORDER_CANCELLATIONS_KEY = 'order_cancellations_v1';
   const ORDER_SHIPPED_FLAGS_KEY = 'order_shipped_flags_v1';
+  const ORDER_REFUND_HISTORY_KEY = 'order_refund_history_v1';
+  const MAX_REFUND_HISTORY = 500;
+  const REFUND_HIGH_VALUE_THRESHOLD_BRL = Number(process.env.REFUND_ALERT_AMOUNT_BRL) > 0
+    ? Number(process.env.REFUND_ALERT_AMOUNT_BRL)
+    : 300;
+  const activeCancelLocks = new Set();
   const SHIPPED_LABEL_STATUSES = new Set([
     'paid',
     'generated',
@@ -3791,6 +3835,95 @@ async function startServer() {
     'released',
     'delivered',
   ]);
+
+  function computeExactPaidAmount(order, coraRec) {
+    const cents = Number(coraRec?.amountCents);
+    if (Number.isFinite(cents) && cents > 0) {
+      return Number((cents / 100).toFixed(2));
+    }
+    const dbTotal = Number(order?.total || 0);
+    return Number.isFinite(dbTotal) && dbTotal > 0 ? Number(dbTotal.toFixed(2)) : 0;
+  }
+
+  function hashContactFingerprint(rawContact, contactType) {
+    const normalized =
+      contactType === 'email'
+        ? String(rawContact ?? '').trim().toLowerCase()
+        : normalizePhoneForMatch(rawContact);
+    if (!normalized) return null;
+    return sha256Hex(`cancel-fp:${contactType}:${normalized}`).slice(0, 24);
+  }
+
+  function evaluateRefundRiskAlerts({ amount, contactHash, cancellationsMap, orderCode }) {
+    const riskFlags = [];
+    if (Number(amount) >= REFUND_HIGH_VALUE_THRESHOLD_BRL) {
+      riskFlags.push('high_value');
+    }
+    if (contactHash && cancellationsMap && typeof cancellationsMap === 'object') {
+      const cutoffMs = Date.now() - 24 * 60 * 60 * 1000;
+      const recentCount = Object.entries(cancellationsMap).filter(([code, rec]) => {
+        if (code === orderCode || !rec) return false;
+        if (rec.contactHash !== contactHash) return false;
+        const ts = rec.requestedAt ? new Date(rec.requestedAt).getTime() : 0;
+        return Number.isFinite(ts) && ts >= cutoffMs;
+      }).length;
+      if (recentCount >= 1) {
+        riskFlags.push('repeated_cancellations');
+      }
+    }
+    return riskFlags;
+  }
+
+  async function loadRefundHistoryList() {
+    try {
+      const raw = await db.getStoreSetting(ORDER_REFUND_HISTORY_KEY);
+      return Array.isArray(raw?.items) ? raw.items : [];
+    } catch {
+      return [];
+    }
+  }
+
+  async function upsertRefundHistoryEntry(orderCode, patch) {
+    try {
+      const items = await loadRefundHistoryList();
+      const nowIso = new Date().toISOString();
+      const idx = items.findIndex((it) => it?.orderCode === orderCode);
+      if (idx >= 0) {
+        items[idx] = { ...items[idx], ...patch, orderCode, updatedAt: nowIso };
+      } else {
+        items.unshift({
+          orderCode,
+          amount: Number(patch?.amount || 0),
+          status: patch?.status || 'refund_pending',
+          requestedAt: patch?.requestedAt || nowIso,
+          paidAt: patch?.paidAt || null,
+          refundedAt: patch?.refundedAt || null,
+          coraInvoiceId: patch?.coraInvoiceId || null,
+          riskFlags: Array.isArray(patch?.riskFlags) ? patch.riskFlags : [],
+          note: patch?.note || '',
+          updatedAt: nowIso,
+        });
+      }
+      await db.setStoreSetting(ORDER_REFUND_HISTORY_KEY, {
+        items: items.slice(0, MAX_REFUND_HISTORY),
+      });
+    } catch (err) {
+      console.error('Failed to persist refund history:', err?.message || err);
+    }
+  }
+
+  function resolveUnifiedOrderStatusLabel(unifiedStatus, cancellation) {
+    if (unifiedStatus === 'cancelled') {
+      if (cancellation?.status === 'refund_pending') {
+        return 'Cancelado — reembolso em andamento';
+      }
+      if (cancellation?.status === 'refunded') {
+        return 'Cancelado e reembolsado';
+      }
+      return 'Cancelado';
+    }
+    return UNIFIED_ORDER_STATUS_LABELS[unifiedStatus] || 'Aguardando pagamento';
+  }
 
   async function loadJsonObjectSetting(key) {
     try {
@@ -3909,6 +4042,14 @@ async function startServer() {
         return;
       }
 
+      if (activeCancelLocks.has(code)) {
+        res.status(409).json({
+          error: 'Já existe uma solicitação de cancelamento em processamento para este pedido. Aguarde alguns instantes.',
+        });
+        return;
+      }
+      activeCancelLocks.add(code);
+      try {
       const [cancellationsMap, shippedFlagsMap, shipmentsRaw, coraMap] =
         await Promise.all([
           loadJsonObjectSetting(ORDER_CANCELLATIONS_KEY),
@@ -3926,7 +4067,17 @@ async function startServer() {
         shipmentsList
       );
 
-      // Already cancelled or cancellation already registered (idempotent)
+      // Already cancelled or refund already registered/completed (idempotent against double-clicks)
+      if (existingCancel?.status === 'refunded') {
+        res.json({
+          ok: true,
+          outcome: 'already_refunded',
+          orderCode: code,
+          status: 'cancelled',
+          message: 'Este pedido já foi cancelado e reembolsado.',
+        });
+        return;
+      }
       if (order.status === 'cancelled' || existingCancel?.status === 'cancelled' || existingCancel?.status === 'resolved') {
         res.json({
           ok: true,
@@ -3942,9 +4093,9 @@ async function startServer() {
           ok: true,
           outcome: 'refund_pending',
           orderCode: code,
-          status: order.status || 'paid',
+          status: 'cancelled',
           message:
-            'Recebemos seu pedido de cancelamento e entraremos em contato para combinar o reembolso manualmente.',
+            'Seu pedido já foi cancelado e o reembolso está em andamento. Assim que concluirmos a devolução no banco, atualizaremos em Meus pedidos.',
         });
         return;
       }
@@ -3963,7 +4114,7 @@ async function startServer() {
       const nowIso = new Date().toISOString();
       const coraRec = coraMap[code] || null;
 
-      // Paid order: NEVER refund automatically — register request and alert Admin
+      // Paid order: NEVER refund automatically via fake API — register exact amount, risk alerts & Melhor Envio cart removal
       if (order.status === 'paid') {
         let meCancelResult = { attempted: false, ok: true, error: null };
         try {
@@ -3971,13 +4122,29 @@ async function startServer() {
         } catch (meErr) {
           meCancelResult = { attempted: true, ok: false, error: meErr?.message || 'Falha ao remover do carrinho do Melhor Envio.' };
         }
+        const exactPaidAmount = computeExactPaidAmount(order, coraRec);
+        const contactHash = hashContactFingerprint(rawContact, contactType);
+        const riskFlags = evaluateRefundRiskAlerts({
+          amount: exactPaidAmount,
+          contactHash,
+          cancellationsMap,
+          orderCode: code,
+        });
         cancellationsMap[code] = {
           status: 'refund_pending',
           requestedAt: nowIso,
           resolvedAt: null,
+          refundedAt: null,
           reason,
           contactType,
+          contactHash,
           wasPaid: true,
+          exactPaidAmount,
+          paidAt: coraRec?.paidAt || null,
+          coraInvoiceId: coraRec?.coraInvoiceId || null,
+          riskFlags,
+          highValueAlert: riskFlags.includes('high_value'),
+          repeatedCancelsAlert: riskFlags.includes('repeated_cancellations'),
           needsManualRefund: true,
           needsAdminAttention: true,
           coraCancelled: false,
@@ -3986,10 +4153,21 @@ async function startServer() {
           meCancelError: meCancelResult.error || null,
         };
         await db.setStoreSetting(ORDER_CANCELLATIONS_KEY, cancellationsMap);
+        await upsertRefundHistoryEntry(code, {
+          amount: exactPaidAmount,
+          status: 'refund_pending',
+          requestedAt: nowIso,
+          paidAt: coraRec?.paidAt || null,
+          coraInvoiceId: coraRec?.coraInvoiceId || null,
+          riskFlags,
+          note: riskFlags.length > 0 ? 'Requer conferência de segurança antes de devolver no app da Cora.' : 'Aguardando devolução no app da Cora.',
+        });
         console.log(
           '[ORDER_CANCEL_REQUESTED_PAID]',
           JSON.stringify({
             orderCode: code,
+            exactPaidAmount,
+            riskFlags,
             coraInvoiceId: coraRec?.coraInvoiceId || null,
             meCancelAttempted: meCancelResult.attempted,
             meCancelOk: meCancelResult.ok,
@@ -3999,9 +4177,9 @@ async function startServer() {
           ok: true,
           outcome: 'refund_pending',
           orderCode: code,
-          status: 'paid',
+          status: 'cancelled',
           message:
-            'Recebemos seu pedido de cancelamento e entraremos em contato para realizar o reembolso manualmente.',
+            'Cancelado — reembolso em andamento. Recebemos seu pedido de cancelamento e vamos devolver o valor para o mesmo Pix usado no pagamento.',
         });
         return;
       }
@@ -4015,26 +4193,59 @@ async function startServer() {
         if (coraResult.alreadyPaid) {
           // Race condition safeguard: Cora reports invoice was already paid
           await db.updateOrderStatus(code, 'paid');
+          let meCancelResult = { attempted: false, ok: true, error: null };
+          try {
+            meCancelResult = await cancelMelhorEnvioShipmentForOrder(code, { onlyCart: true });
+          } catch (meErr) {
+            meCancelResult = { attempted: true, ok: false, error: meErr?.message || 'Falha ao remover do carrinho do Melhor Envio.' };
+          }
+          const exactPaidAmount = computeExactPaidAmount(order, coraRec);
+          const contactHash = hashContactFingerprint(rawContact, contactType);
+          const riskFlags = evaluateRefundRiskAlerts({
+            amount: exactPaidAmount,
+            contactHash,
+            cancellationsMap,
+            orderCode: code,
+          });
           cancellationsMap[code] = {
             status: 'refund_pending',
             requestedAt: nowIso,
             resolvedAt: null,
+            refundedAt: null,
             reason,
             contactType,
+            contactHash,
             wasPaid: true,
+            exactPaidAmount,
+            paidAt: coraRec?.paidAt || nowIso,
+            coraInvoiceId: coraRec?.coraInvoiceId || null,
+            riskFlags,
+            highValueAlert: riskFlags.includes('high_value'),
+            repeatedCancelsAlert: riskFlags.includes('repeated_cancellations'),
             needsManualRefund: true,
             needsAdminAttention: true,
             coraCancelled: false,
             coraCancelError: null,
+            meCancelled: meCancelResult.attempted ? meCancelResult.ok : false,
+            meCancelError: meCancelResult.error || null,
           };
           await db.setStoreSetting(ORDER_CANCELLATIONS_KEY, cancellationsMap);
+          await upsertRefundHistoryEntry(code, {
+            amount: exactPaidAmount,
+            status: 'refund_pending',
+            requestedAt: nowIso,
+            paidAt: coraRec?.paidAt || nowIso,
+            coraInvoiceId: coraRec?.coraInvoiceId || null,
+            riskFlags,
+            note: 'Pix identificado como pago no instante do cancelamento; aguardando devolução no app da Cora.',
+          });
           res.json({
             ok: true,
             outcome: 'refund_pending',
             orderCode: code,
-            status: 'paid',
+            status: 'cancelled',
             message:
-              'Recebemos seu pedido de cancelamento e entraremos em contato para realizar o reembolso manualmente.',
+              'Cancelado — reembolso em andamento. Identificamos seu pagamento e vamos devolver o valor para o mesmo Pix usado na compra.',
           });
           return;
         }
@@ -4101,6 +4312,9 @@ async function startServer() {
           ? 'Seu pedido foi cancelado e a cobrança foi encerrada.'
           : 'Seu pedido foi cancelado. Nossa equipe já foi avisada.',
       });
+      } finally {
+        activeCancelLocks.delete(code);
+      }
     } catch (err) {
       console.error('Order cancel request error:', err?.message || err);
       res.status(500).json({ error: 'Não foi possível cancelar o pedido agora.' });
@@ -4110,13 +4324,14 @@ async function startServer() {
   app.get('/api/admin/cancellations', requireAdmin, async (_req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     try {
-      const [allOrders, cancellationsMap, shippedFlagsMap, shipmentsRaw, coraMap] =
+      const [allOrders, cancellationsMap, shippedFlagsMap, shipmentsRaw, coraMap, refundHistory] =
         await Promise.all([
           db.listAllOrders(),
           loadJsonObjectSetting(ORDER_CANCELLATIONS_KEY),
           loadJsonObjectSetting(ORDER_SHIPPED_FLAGS_KEY),
           loadJsonObjectSetting('melhorenvio_shipments'),
           loadCoraPaymentsMap(),
+          loadRefundHistoryList(),
         ]);
       const shipmentsList = Array.isArray(shipmentsRaw?.items)
         ? shipmentsRaw.items
@@ -4128,11 +4343,12 @@ async function startServer() {
           shipmentsList
         );
         const coraRec = coraMap[ord.code] || null;
+        const cancelRec = cancellationsMap[ord.code] || null;
         return {
           orderCode: ord.code,
           firstName: ord.firstName,
           city: ord.city,
-          total: Number(ord.total || 0),
+          total: computeExactPaidAmount(ord, coraRec),
           orderStatus: ord.status || 'awaiting_payment',
           deliveryStatus: ord.deliveryStatus || 'pending',
           shipped: shippedInfo.shipped,
@@ -4140,8 +4356,14 @@ async function startServer() {
           shippedByLabel: shippedInfo.shippedByLabel,
           paymentMethod: coraRec?.paymentMethod || null,
           coraInvoiceId: coraRec?.coraInvoiceId || null,
+          paidAt: coraRec?.paidAt || cancelRec?.paidAt || null,
           createdAt: ord.createdAt,
-          cancellation: cancellationsMap[ord.code] || null,
+          cancellation: cancelRec
+            ? {
+                ...cancelRec,
+                contactHash: undefined,
+              }
+            : null,
         };
       });
       const pendingAttentionCount = rows.filter(
@@ -4149,7 +4371,12 @@ async function startServer() {
           r.cancellation &&
           (r.cancellation.needsManualRefund || r.cancellation.needsAdminAttention)
       ).length;
-      res.json({ orders: rows, pendingAttentionCount });
+      res.json({
+        orders: rows,
+        pendingAttentionCount,
+        refundHistory: refundHistory.slice(0, 100),
+        highValueThreshold: REFUND_HIGH_VALUE_THRESHOLD_BRL,
+      });
     } catch (err) {
       console.error('Admin list cancellations error:', err?.message || err);
       res.status(500).json({ error: 'Não foi possível carregar os cancelamentos.' });
@@ -4169,27 +4396,73 @@ async function startServer() {
         res.status(404).json({ error: 'Pedido não encontrado.' });
         return;
       }
-      const cancellationsMap = await loadJsonObjectSetting(ORDER_CANCELLATIONS_KEY);
+      const [cancellationsMap, coraMap] = await Promise.all([
+        loadJsonObjectSetting(ORDER_CANCELLATIONS_KEY),
+        loadCoraPaymentsMap(),
+      ]);
+      const coraRec = coraMap[code] || null;
+      const nowIso = new Date().toISOString();
       const current = cancellationsMap[code] || {
         status: 'cancelled',
-        requestedAt: new Date().toISOString(),
+        requestedAt: nowIso,
         reason: '',
         contactType: 'email',
         wasPaid: order.status === 'paid',
         coraCancelled: false,
         coraCancelError: null,
       };
+      if (current.status === 'refunded') {
+        res.json({
+          ok: true,
+          alreadyRefunded: true,
+          orderCode: code,
+          status: 'cancelled',
+          statusLabel: 'Cancelado e reembolsado',
+        });
+        return;
+      }
+
+      const isPaidRefund = Boolean(current.wasPaid || current.status === 'refund_pending' || order.status === 'paid');
+      const exactPaidAmount = Number(current.exactPaidAmount) > 0
+        ? Number(Number(current.exactPaidAmount).toFixed(2))
+        : computeExactPaidAmount(order, coraRec);
+
       cancellationsMap[code] = {
         ...current,
-        status: 'resolved',
-        resolvedAt: new Date().toISOString(),
+        status: isPaidRefund ? 'refunded' : 'resolved',
+        resolvedAt: nowIso,
+        refundedAt: isPaidRefund ? nowIso : null,
+        exactPaidAmount: isPaidRefund ? exactPaidAmount : null,
         needsManualRefund: false,
         needsAdminAttention: false,
       };
       await db.setStoreSetting(ORDER_CANCELLATIONS_KEY, cancellationsMap);
       await db.updateOrderStatus(code, 'cancelled');
-      auditAdminAction('order_cancellation_resolve', req, `order=${code}`);
-      res.json({ ok: true, orderCode: code, status: 'cancelled' });
+
+      if (isPaidRefund) {
+        await upsertRefundHistoryEntry(code, {
+          amount: exactPaidAmount,
+          status: 'refunded',
+          requestedAt: current.requestedAt || nowIso,
+          paidAt: current.paidAt || coraRec?.paidAt || null,
+          refundedAt: nowIso,
+          coraInvoiceId: current.coraInvoiceId || coraRec?.coraInvoiceId || null,
+          riskFlags: Array.isArray(current.riskFlags) ? current.riskFlags : [],
+          note: 'Reembolso confirmado pelo administrador após devolução no app da Cora.',
+        });
+      }
+
+      auditAdminAction(
+        isPaidRefund ? 'order_refund_confirmed' : 'order_cancellation_resolve',
+        req,
+        `order=${code}${isPaidRefund ? `&amount=${exactPaidAmount}` : ''}`
+      );
+      res.json({
+        ok: true,
+        orderCode: code,
+        status: 'cancelled',
+        statusLabel: isPaidRefund ? 'Cancelado e reembolsado' : 'Cancelado',
+      });
     } catch (err) {
       console.error('Admin resolve cancellation error:', err?.message || err);
       res.status(500).json({ error: 'Não foi possível finalizar o cancelamento.' });
@@ -4274,7 +4547,9 @@ async function startServer() {
     if (
       dbStatus === 'cancelled' ||
       cancellation?.status === 'cancelled' ||
-      cancellation?.status === 'resolved'
+      cancellation?.status === 'resolved' ||
+      cancellation?.status === 'refund_pending' ||
+      cancellation?.status === 'refunded'
     ) {
       return 'cancelled';
     }
@@ -4325,6 +4600,161 @@ async function startServer() {
     return { code, url };
   }
 
+  const orderLookupCodeRateLimiter = createRateLimiter({ windowMs: 10 * 60_000, max: 5 });
+  const ORDER_LOOKUP_OTP_TTL_MS = 10 * 60_000;
+  const ORDER_LOOKUP_OTP_RESEND_COOLDOWN_MS = 60_000;
+  const ORDER_LOOKUP_OTP_MAX_ATTEMPTS = 5;
+  const ORDER_LOOKUP_SESSION_TTL_MS = 15 * 60_000;
+  const orderLookupOtpStore = new Map();
+  const orderLookupSessionStore = new Map();
+
+  function pruneMapByExpiry(map, maxSize = 1000) {
+    const now = Date.now();
+    for (const [key, entry] of map.entries()) {
+      if (!entry || entry.expiresAt <= now) {
+        map.delete(key);
+      }
+    }
+    while (map.size > maxSize) {
+      const oldestKey = map.keys().next().value;
+      if (oldestKey === undefined) break;
+      map.delete(oldestKey);
+    }
+  }
+
+  function resolveOrderCustomerEmail(savedRecipient, customer) {
+    const recEmail = String(savedRecipient?.email ?? '').trim().toLowerCase();
+    if (recEmail && recEmail.includes('@')) return recEmail;
+    const custEmail = String(customer?.email ?? '').trim().toLowerCase();
+    if (custEmail && custEmail.includes('@')) return custEmail;
+    return '';
+  }
+
+  function hashLookupOtp(orderCode, otp) {
+    return sha256Hex(`lookup-otp:${orderCode}:${String(otp).trim()}`);
+  }
+
+  function issueOrderLookupRefreshToken(orderCode) {
+    pruneMapByExpiry(orderLookupSessionStore);
+    const rawToken = createOpaqueToken();
+    const tokenHash = sha256Hex(`lookup-session:${rawToken}`);
+    orderLookupSessionStore.set(tokenHash, {
+      orderCode,
+      expiresAt: Date.now() + ORDER_LOOKUP_SESSION_TTL_MS,
+    });
+    return rawToken;
+  }
+
+  function verifyOrderLookupRefreshToken(orderCode, rawToken) {
+    const clean = String(rawToken ?? '').trim();
+    if (!clean || clean.length < 32) return false;
+    const tokenHash = sha256Hex(`lookup-session:${clean}`);
+    const entry = orderLookupSessionStore.get(tokenHash);
+    if (!entry) return false;
+    if (entry.expiresAt <= Date.now()) {
+      orderLookupSessionStore.delete(tokenHash);
+      return false;
+    }
+    return safeEqualStrings(entry.orderCode, orderCode);
+  }
+
+  app.post('/api/orders/lookup/send-code', orderLookupCodeRateLimiter, async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    if (!isAllowedMutationOrigin(req, allowedOrigins)) {
+      res.status(403).json({ error: 'Origem não autorizada.' });
+      return;
+    }
+
+    if (!isMailerConfigured()) {
+      res.json({
+        ok: true,
+        verificationRequired: false,
+        message: 'Envio de código por e-mail indisponível no momento.',
+      });
+      return;
+    }
+
+    const code = normalizeOrderCode(req.body?.orderCode);
+    const rawContact = String(req.body?.contact ?? '').trim().slice(0, 160);
+    const genericResponse = {
+      ok: true,
+      verificationRequired: true,
+      expiresInMinutes: 10,
+      message:
+        'Se o pedido e o contato estiverem corretos, enviaremos um código de 6 dígitos para o e-mail cadastrado na compra.',
+    };
+
+    if (!code || !rawContact) {
+      res.json(genericResponse);
+      return;
+    }
+
+    try {
+      const order = await db.findOrderByCode(code);
+      if (!order) {
+        res.json(genericResponse);
+        return;
+      }
+
+      const savedRecipient = await db.getOrderShippingDetails(code);
+      const customer = order.customerId
+        ? await db.findCustomerById(order.customerId)
+        : null;
+      const { matched } = verifyOrderContactMatch(rawContact, savedRecipient, customer);
+      if (!matched) {
+        res.json(genericResponse);
+        return;
+      }
+
+      const targetEmail = resolveOrderCustomerEmail(savedRecipient, customer);
+      if (!targetEmail) {
+        res.json(genericResponse);
+        return;
+      }
+
+      pruneMapByExpiry(orderLookupOtpStore);
+      const existing = orderLookupOtpStore.get(code);
+      const now = Date.now();
+      if (existing && now - existing.sentAt < ORDER_LOOKUP_OTP_RESEND_COOLDOWN_MS) {
+        res.json(genericResponse);
+        return;
+      }
+
+      const otp = String(crypto.randomInt(100000, 1000000));
+      orderLookupOtpStore.set(code, {
+        codeHash: hashLookupOtp(code, otp),
+        expiresAt: now + ORDER_LOOKUP_OTP_TTL_MS,
+        sentAt: now,
+        attempts: 0,
+      });
+
+      try {
+        await sendOrderLookupCodeEmail({
+          to: targetEmail,
+          fullName: savedRecipient?.name || customer?.fullName || order.firstName || 'Cliente',
+          orderCode: code,
+          code: otp,
+          expiresInMinutes: 10,
+        });
+        console.log('[ORDER_LOOKUP_CODE_SENT]', JSON.stringify({ orderCode: code }));
+      } catch (mailErr) {
+        orderLookupOtpStore.delete(code);
+        console.error(
+          '[ORDER_LOOKUP_CODE_FAILED]',
+          JSON.stringify({
+            orderCode: code,
+            message: mailErr?.message || 'SMTP_ERROR',
+          })
+        );
+      }
+
+      res.json(genericResponse);
+    } catch (err) {
+      console.error('Order lookup send-code error:', err?.message || err);
+      res.json(genericResponse);
+    }
+  });
+
   app.post('/api/orders/lookup', orderLookupRateLimiter, async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     if (!isAllowedMutationOrigin(req, allowedOrigins)) {
@@ -4334,8 +4764,14 @@ async function startServer() {
 
     const code = normalizeOrderCode(req.body?.orderCode);
     const rawContact = String(req.body?.contact ?? '').trim().slice(0, 160);
+    const rawVerificationCode = String(req.body?.verificationCode ?? '')
+      .replace(/\D/g, '')
+      .slice(0, 6);
+    const rawRefreshToken = String(req.body?.refreshToken ?? '').trim();
     const genericMismatchError =
       'Não encontramos um pedido com esse número e esse e-mail ou telefone. Confira os dados da compra e tente novamente.';
+    const genericInvalidCodeError =
+      'Código de confirmação inválido ou expirado. Solicite um novo código e tente novamente.';
 
     if (!code || !rawContact) {
       res.status(403).json({ error: genericMismatchError });
@@ -4361,6 +4797,56 @@ async function startServer() {
       if (!matched) {
         res.status(403).json({ error: genericMismatchError });
         return;
+      }
+
+      const customerEmail = resolveOrderCustomerEmail(savedRecipient, customer);
+      let issuedRefreshToken = null;
+      if (isMailerConfigured() && customerEmail) {
+        const hasValidSession = verifyOrderLookupRefreshToken(code, rawRefreshToken);
+        if (!hasValidSession) {
+          if (rawVerificationCode.length !== 6) {
+            res.status(403).json({
+              code: 'VERIFICATION_REQUIRED',
+              error:
+                'Confirme o código de 6 dígitos enviado para o seu e-mail para ver este pedido.',
+            });
+            return;
+          }
+          pruneMapByExpiry(orderLookupOtpStore);
+          const otpEntry = orderLookupOtpStore.get(code);
+          if (!otpEntry || otpEntry.expiresAt <= Date.now()) {
+            orderLookupOtpStore.delete(code);
+            res.status(403).json({
+              code: 'INVALID_CODE',
+              error: genericInvalidCodeError,
+            });
+            return;
+          }
+          if (otpEntry.attempts >= ORDER_LOOKUP_OTP_MAX_ATTEMPTS) {
+            orderLookupOtpStore.delete(code);
+            res.status(403).json({
+              code: 'INVALID_CODE',
+              error: genericInvalidCodeError,
+            });
+            return;
+          }
+          const candidateHash = hashLookupOtp(code, rawVerificationCode);
+          if (!safeEqualStrings(candidateHash, otpEntry.codeHash)) {
+            otpEntry.attempts += 1;
+            if (otpEntry.attempts >= ORDER_LOOKUP_OTP_MAX_ATTEMPTS) {
+              orderLookupOtpStore.delete(code);
+            }
+            res.status(403).json({
+              code: 'INVALID_CODE',
+              error: genericInvalidCodeError,
+            });
+            return;
+          }
+          orderLookupOtpStore.delete(code);
+          issuedRefreshToken = issueOrderLookupRefreshToken(code);
+        } else {
+          issuedRefreshToken = rawRefreshToken;
+        }
       }
 
       const [cancellationsMap, shippedFlagsMap, fulfillmentMap, shipmentsRaw, coraMap] =
@@ -4469,14 +4955,14 @@ async function startServer() {
 
       // Return strictly non-sensitive order fields (no CPF, no full address, no email, no phone, no internal IDs)
       res.json({
+        ...(issuedRefreshToken ? { refreshToken: issuedRefreshToken } : {}),
         order: {
           orderCode: order.code,
           createdAt: order.createdAt || null,
           firstName: sanitizeText(order.firstName || 'Cliente', 30),
           city: sanitizeText(order.city || '', 60),
           status: unifiedStatus,
-          statusLabel:
-            UNIFIED_ORDER_STATUS_LABELS[unifiedStatus] || 'Aguardando pagamento',
+          statusLabel: resolveUnifiedOrderStatusLabel(unifiedStatus, cancellation),
           items: safeItems,
           itemsSubtotal,
           shippingAmount,
@@ -4553,8 +5039,7 @@ async function startServer() {
           city: ord.city,
           total: coraTotal && coraTotal >= dbTotal ? coraTotal : dbTotal,
           status,
-          statusLabel:
-            UNIFIED_ORDER_STATUS_LABELS[status] || 'Aguardando pagamento',
+          statusLabel: resolveUnifiedOrderStatusLabel(status, cancellation),
           dbStatus: ord.status || 'awaiting_payment',
           shippedByLabel: shippedInfo.shippedByLabel,
           paymentMethod: coraRec?.paymentMethod || null,

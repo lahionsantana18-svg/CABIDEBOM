@@ -30,7 +30,7 @@ interface OrderLookupResult {
   shippingAmount: number | null;
   total: number;
   canCancel: boolean;
-  cancellationStatus: 'cancelled' | 'refund_pending' | 'resolved' | null;
+  cancellationStatus: 'cancelled' | 'refund_pending' | 'refunded' | 'resolved' | null;
   tracking: {
     code: string | null;
     url: string | null;
@@ -113,11 +113,22 @@ export default function MyOrdersModal({
 }: MyOrdersModalProps) {
   const [orderCode, setOrderCode] = useState('');
   const [contact, setContact] = useState('');
+  const [step, setStep] = useState<'form' | 'code'>('form');
+  const [verificationCode, setVerificationCode] = useState('');
+  const [codeNotice, setCodeNotice] = useState('');
+  const [resendCooldown, setResendCooldown] = useState(0);
+  const [refreshToken, setRefreshToken] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
   const [order, setOrder] = useState<OrderLookupResult | null>(null);
   const [qrDataUrl, setQrDataUrl] = useState<string | null>(null);
   const [copiedField, setCopiedField] = useState<'pix' | 'tracking' | 'slip' | null>(null);
+
+  useEffect(() => {
+    if (resendCooldown <= 0) return;
+    const timer = window.setTimeout(() => setResendCooldown((s) => Math.max(0, s - 1)), 1000);
+    return () => window.clearTimeout(timer);
+  }, [resendCooldown]);
 
   useEffect(() => {
     let active = true;
@@ -150,7 +161,11 @@ export default function MyOrdersModal({
     onClose();
   };
 
-  const runLookup = async (codeInput: string, contactInput: string) => {
+  const runLookup = async (
+    codeInput: string,
+    contactInput: string,
+    opts?: { verificationCode?: string; refreshToken?: string | null }
+  ) => {
     setErrorMsg('');
     setCopiedField(null);
 
@@ -168,18 +183,44 @@ export default function MyOrdersModal({
 
     setLoading(true);
     try {
+      const payload: Record<string, string> = {
+        orderCode: cleanCode,
+        contact: cleanContact,
+      };
+      if (opts?.verificationCode) {
+        payload.verificationCode = opts.verificationCode;
+      }
+      if (opts?.refreshToken) {
+        payload.refreshToken = opts.refreshToken;
+      }
+
       const res = await fetch('/api/orders/lookup', {
         method: 'POST',
         credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          orderCode: cleanCode,
-          contact: cleanContact,
-        }),
+        body: JSON.stringify(payload),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
+        if (data?.code === 'VERIFICATION_REQUIRED') {
+          setOrder(null);
+          setRefreshToken(null);
+          setStep('code');
+          setErrorMsg(
+            data?.error ||
+              'Confirme o código de 6 dígitos enviado para o seu e-mail para ver este pedido.'
+          );
+          return;
+        }
+        if (data?.code === 'INVALID_CODE') {
+          setErrorMsg(
+            data?.error ||
+              'Código de confirmação inválido ou expirado. Solicite um novo código e tente novamente.'
+          );
+          return;
+        }
         setOrder(null);
+        setRefreshToken(null);
         setErrorMsg(
           data?.error ||
             'Não encontramos um pedido com esse número e esse e-mail ou telefone. Confira os dados da compra e tente novamente.'
@@ -188,6 +229,12 @@ export default function MyOrdersModal({
       }
       if (data?.order) {
         setOrder(data.order as OrderLookupResult);
+        setRefreshToken(
+          typeof data.refreshToken === 'string' ? data.refreshToken : null
+        );
+        setVerificationCode('');
+        setCodeNotice('');
+        setStep('form');
       } else {
         setOrder(null);
         setErrorMsg('Não foi possível carregar os dados do pedido.');
@@ -199,9 +246,73 @@ export default function MyOrdersModal({
     }
   };
 
+  const requestLookupCode = async (codeInput: string, contactInput: string) => {
+    setErrorMsg('');
+    setCodeNotice('');
+    setCopiedField(null);
+
+    const cleanCode = codeInput.trim().replace(/^#/, '').toUpperCase();
+    const cleanContact = contactInput.trim();
+
+    if (!cleanCode) {
+      setErrorMsg('Informe o número do pedido (ex.: CB123456).');
+      return;
+    }
+    if (!cleanContact) {
+      setErrorMsg('Informe o e-mail ou telefone usado na compra.');
+      return;
+    }
+
+    setLoading(true);
+    try {
+      const res = await fetch('/api/orders/lookup/send-code', {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          orderCode: cleanCode,
+          contact: cleanContact,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setErrorMsg(
+          data?.error ||
+            'Não foi possível enviar o código agora. Aguarde alguns instantes e tente novamente.'
+        );
+        return;
+      }
+      if (data?.verificationRequired) {
+        setStep('code');
+        setVerificationCode('');
+        setResendCooldown(60);
+        setCodeNotice(
+          data.message ||
+            'Se o pedido e o contato estiverem corretos, enviaremos um código de 6 dígitos para o e-mail cadastrado na compra.'
+        );
+        return;
+      }
+      // SMTP not configured on server: keep direct lookup working
+      await runLookup(cleanCode, cleanContact);
+    } catch {
+      setErrorMsg('Erro de conexão com o servidor. Tente novamente em instantes.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
   const handleSubmit = (e: FormEvent) => {
     e.preventDefault();
-    void runLookup(orderCode, contact);
+    if (step === 'code') {
+      const cleanOtp = verificationCode.replace(/\D/g, '').slice(0, 6);
+      if (cleanOtp.length !== 6) {
+        setErrorMsg('Digite o código de 6 dígitos enviado para o seu e-mail.');
+        return;
+      }
+      void runLookup(orderCode, contact, { verificationCode: cleanOtp });
+      return;
+    }
+    void requestLookupCode(orderCode, contact);
   };
 
   const handleCopy = async (text: string, field: 'pix' | 'tracking' | 'slip') => {
@@ -257,56 +368,127 @@ export default function MyOrdersModal({
         <div className="settings-body">
           {!order ? (
             <form className="checkout-form" onSubmit={handleSubmit}>
-              <p className="settings-note">
-                Informe o número do pedido e o e-mail ou telefone usados na compra
-                para ver os detalhes e o status atualizado.
-              </p>
+              {step === 'form' ? (
+                <>
+                  <p className="settings-note">
+                    Informe o número do pedido e o e-mail ou telefone usados na compra.
+                    Enviaremos um código de confirmação para o e-mail cadastrado.
+                  </p>
 
-              <div className="field-group">
-                <label className="field-label" htmlFor="lookup-order-code">
-                  Número do pedido
-                </label>
-                <input
-                  id="lookup-order-code"
-                  type="text"
-                  className="field-input tabular"
-                  placeholder="Ex.: CB123456"
-                  maxLength={12}
-                  value={orderCode}
-                  onChange={(e) => setOrderCode(e.target.value)}
-                  required
-                />
-              </div>
+                  <div className="field-group">
+                    <label className="field-label" htmlFor="lookup-order-code">
+                      Número do pedido
+                    </label>
+                    <input
+                      id="lookup-order-code"
+                      type="text"
+                      className="field-input tabular"
+                      placeholder="Ex.: CB123456"
+                      maxLength={12}
+                      value={orderCode}
+                      onChange={(e) => setOrderCode(e.target.value)}
+                      required
+                    />
+                  </div>
 
-              <div className="field-group">
-                <label className="field-label" htmlFor="lookup-order-contact">
-                  E-mail ou telefone usado na compra
-                </label>
-                <input
-                  id="lookup-order-contact"
-                  type="text"
-                  className="field-input"
-                  placeholder="voce@email.com ou (11) 99999-9999"
-                  maxLength={160}
-                  value={contact}
-                  onChange={(e) => setContact(e.target.value)}
-                  required
-                />
-              </div>
+                  <div className="field-group">
+                    <label className="field-label" htmlFor="lookup-order-contact">
+                      E-mail ou telefone usado na compra
+                    </label>
+                    <input
+                      id="lookup-order-contact"
+                      type="text"
+                      className="field-input"
+                      placeholder="voce@email.com ou (11) 99999-9999"
+                      maxLength={160}
+                      value={contact}
+                      onChange={(e) => setContact(e.target.value)}
+                      required
+                    />
+                  </div>
 
-              {errorMsg && (
-                <div className="cancel-error-box" role="alert">
-                  <p className="checkout-error">{errorMsg}</p>
-                </div>
+                  {errorMsg && (
+                    <div className="cancel-error-box" role="alert">
+                      <p className="checkout-error">{errorMsg}</p>
+                    </div>
+                  )}
+
+                  <button
+                    type="submit"
+                    className="btn btn-primary btn-full"
+                    disabled={loading}
+                  >
+                    {loading ? 'Enviando código...' : 'Ver meu pedido'}
+                  </button>
+                </>
+              ) : (
+                <>
+                  <p className="settings-note">
+                    {codeNotice ||
+                      'Se o pedido e o contato estiverem corretos, enviaremos um código de 6 dígitos para o e-mail cadastrado na compra.'}
+                  </p>
+
+                  <div className="field-group">
+                    <label className="field-label" htmlFor="lookup-verification-code">
+                      Código de confirmação (6 dígitos)
+                    </label>
+                    <input
+                      id="lookup-verification-code"
+                      type="text"
+                      inputMode="numeric"
+                      autoComplete="one-time-code"
+                      className="field-input tabular"
+                      placeholder="000000"
+                      maxLength={6}
+                      value={verificationCode}
+                      onChange={(e) =>
+                        setVerificationCode(e.target.value.replace(/\D/g, '').slice(0, 6))
+                      }
+                      required
+                    />
+                    <span className="me-helper">
+                      Confira também a caixa de spam ou lixo eletrônico.
+                    </span>
+                  </div>
+
+                  {errorMsg && (
+                    <div className="cancel-error-box" role="alert">
+                      <p className="checkout-error">{errorMsg}</p>
+                    </div>
+                  )}
+
+                  <button
+                    type="submit"
+                    className="btn btn-primary btn-full"
+                    disabled={loading}
+                  >
+                    {loading ? 'Confirmando...' : 'Confirmar código'}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-full"
+                    disabled={loading || resendCooldown > 0}
+                    onClick={() => void requestLookupCode(orderCode, contact)}
+                  >
+                    {resendCooldown > 0
+                      ? `Reenviar código (${resendCooldown}s)`
+                      : 'Reenviar código'}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-full"
+                    disabled={loading}
+                    onClick={() => {
+                      setStep('form');
+                      setVerificationCode('');
+                      setCodeNotice('');
+                      setErrorMsg('');
+                    }}
+                  >
+                    Alterar pedido ou contato
+                  </button>
+                </>
               )}
-
-              <button
-                type="submit"
-                className="btn btn-primary btn-full"
-                disabled={loading}
-              >
-                {loading ? 'Buscando pedido...' : 'Ver meu pedido'}
-              </button>
             </form>
           ) : (
             <div className="my-order-result">
@@ -345,19 +527,20 @@ export default function MyOrdersModal({
                 </div>
               ) : (
                 <div className="cancel-result-box" role="status">
-                  <p className="cancel-result-title">Pedido cancelado</p>
-                  <p className="me-helper">
-                    Este pedido foi cancelado. Se tiver qualquer dúvida, fale com a
-                    gente pelo WhatsApp.
+                  <p className="cancel-result-title">
+                    {order.cancellationStatus === 'refund_pending'
+                      ? 'Cancelado — reembolso em andamento'
+                      : order.cancellationStatus === 'refunded'
+                      ? 'Cancelado e reembolsado'
+                      : 'Pedido cancelado'}
                   </p>
-                </div>
-              )}
-
-              {order.cancellationStatus === 'refund_pending' && (
-                <div className="cancel-admin-alert" role="status">
-                  <strong>Cancelamento solicitado:</strong> recebemos seu pedido de
-                  cancelamento e entraremos em contato para combinar o reembolso
-                  manualmente.
+                  <p className="me-helper">
+                    {order.cancellationStatus === 'refund_pending'
+                      ? 'Recebemos seu cancelamento e vamos devolver o valor pago para o mesmo Pix usado na compra. Assim que concluirmos no banco, atualizaremos aqui.'
+                      : order.cancellationStatus === 'refunded'
+                      ? 'Este pedido foi cancelado e o reembolso foi concluído para o mesmo Pix usado na compra.'
+                      : 'Este pedido foi cancelado. Se tiver qualquer dúvida, fale com a gente pelo WhatsApp.'}
+                  </p>
                 </div>
               )}
 
@@ -528,7 +711,7 @@ export default function MyOrdersModal({
                   type="button"
                   className="btn btn-ghost btn-full"
                   disabled={loading}
-                  onClick={() => void runLookup(orderCode, contact)}
+                  onClick={() => void runLookup(orderCode, contact, { refreshToken })}
                 >
                   {loading ? 'Atualizando...' : 'Atualizar status'}
                 </button>
@@ -546,6 +729,10 @@ export default function MyOrdersModal({
                   className="btn btn-primary btn-full"
                   onClick={() => {
                     setOrder(null);
+                    setRefreshToken(null);
+                    setVerificationCode('');
+                    setCodeNotice('');
+                    setStep('form');
                     setErrorMsg('');
                     setCopiedField(null);
                   }}

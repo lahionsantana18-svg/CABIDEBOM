@@ -8,7 +8,7 @@ interface CancelOrderModalProps {
 }
 
 interface CancelResult {
-  outcome: 'cancelled' | 'refund_pending' | 'already_cancelled' | 'already_shipped';
+  outcome: 'cancelled' | 'refund_pending' | 'already_cancelled' | 'already_refunded' | 'already_shipped';
   orderCode: string;
   message: string;
   whatsappUrl?: string;
@@ -136,7 +136,9 @@ export default function CancelOrderModal({
             <div className="cancel-result-box" role="status">
               <p className="cancel-result-title">
                 {result.outcome === 'refund_pending'
-                  ? `Solicitação registrada · Pedido #${result.orderCode}`
+                  ? `Cancelado — reembolso em andamento · #${result.orderCode}`
+                  : result.outcome === 'already_refunded'
+                  ? `Pedido #${result.orderCode} cancelado e reembolsado`
                   : `Pedido #${result.orderCode} cancelado`}
               </p>
               <p className="me-helper">{result.message}</p>
@@ -163,8 +165,10 @@ export default function CancelOrderModal({
               <p className="settings-note">
                 O cancelamento por aqui é permitido enquanto o pedido ainda não
                 foi enviado. Se o Pix ainda não foi pago, a cobrança será
-                encerrada; se já foi pago, nossa equipe entrará em contato para
-                combinar o reembolso manualmente.
+                encerrada; se já foi pago, o status muda para reembolso em
+                andamento e o valor será devolvido pela Cora para o mesmo Pix
+                usado na compra, sem precisar informar chave. Você pode
+                acompanhar tudo em “Meus pedidos”.
               </p>
 
               <div className="field-group">
