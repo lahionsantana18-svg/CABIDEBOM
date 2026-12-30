@@ -580,11 +580,31 @@ function formatSafeMelhorEnvioLogDetail(data, rawText = '') {
   return detail
     .replace(/Bearer\s+[A-Za-z0-9\-._~+/]+=*/gi, 'Bearer [REDACTED]')
     .replace(
-      /"(access_token|refresh_token|client_secret|authorization)"\s*:\s*"[^"]*"/gi,
+      /"(access_token|refresh_token|client_secret|authorization|token|secret)"\s*:\s*"[^"]*"/gi,
       '"$1":"[REDACTED]"'
     )
     .replace(/\s+/g, ' ')
-    .slice(0, 500);
+    .slice(0, 4000);
+}
+
+function formatMelhorEnvioExceptionForLog(err) {
+  if (!err) return { message: 'unknown' };
+  const cause = err.cause && typeof err.cause === 'object' ? err.cause : null;
+  return {
+    name: err.name || 'Error',
+    message: String(err.message || err).slice(0, 400),
+    code: err.code || null,
+    cause: cause
+      ? {
+          name: cause.name || null,
+          message: String(cause.message || cause).slice(0, 400),
+          code: cause.code || null,
+          errno: cause.errno ?? null,
+          syscall: cause.syscall || null,
+          hostname: cause.hostname || null,
+        }
+      : null,
+  };
 }
 
 const MELHOR_ENVIO_TOKEN_KEY = 'melhorenvio_oauth_token_enc';
@@ -879,13 +899,20 @@ async function callMelhorEnvioApi(session, apiPath, method = 'POST', body, _retr
   let resp = null;
   let redirected = false;
   for (let hop = 0; hop <= 2; hop += 1) {
-    resp = await fetch(currentUrl, {
-      method,
-      headers,
-      body: serializedBody,
-      redirect: 'manual',
-      signal: AbortSignal.timeout(15_000),
-    });
+    try {
+      resp = await fetch(currentUrl, {
+        method,
+        headers,
+        body: serializedBody,
+        redirect: 'manual',
+        signal: AbortSignal.timeout(15_000),
+      });
+    } catch (fetchErr) {
+      console.error(
+        `[MELHOR_ENVIO_FETCH_EXCEPTION] ${method} ${currentUrl} | env=${sandbox ? 'sandbox' : 'production'} | tokenSandbox=${Boolean(session.sandbox)} | ${JSON.stringify(formatMelhorEnvioExceptionForLog(fetchErr))}`
+      );
+      throw fetchErr;
+    }
 
     if (
       resp.status >= 300 &&
@@ -937,9 +964,22 @@ async function callMelhorEnvioApi(session, apiPath, method = 'POST', body, _retr
       data = null;
     }
   }
+  const requestId =
+    resp.headers.get('x-request-id') ||
+    resp.headers.get('cf-ray') ||
+    null;
   if (!resp.ok) {
+    const safeFullBody = rawText
+      ? String(rawText)
+          .replace(/Bearer\s+[A-Za-z0-9\-._~+/]+=*/gi, 'Bearer [REDACTED]')
+          .replace(
+            /"(access_token|refresh_token|client_secret|authorization|token|secret)"\s*:\s*"[^"]*"/gi,
+            '"$1":"[REDACTED]"'
+          )
+          .slice(0, 4000)
+      : '';
     console.error(
-      `[MELHOR_ENVIO_API_ERROR] ${method} ${requestedUrl} -> HTTP ${resp.status} | env=${sandbox ? 'sandbox' : 'production'} | tokenSandbox=${Boolean(session.sandbox)} | redirected=${redirected} | finalUrl=${currentUrl} | contentType=${contentType || 'n/a'} | ${formatSafeMelhorEnvioLogDetail(data, rawText)}`
+      `[MELHOR_ENVIO_API_ERROR] ${method} ${requestedUrl} -> HTTP ${resp.status} | env=${sandbox ? 'sandbox' : 'production'} | tokenSandbox=${Boolean(session.sandbox)} | redirected=${redirected} | finalUrl=${currentUrl} | contentType=${contentType || 'n/a'} | requestId=${requestId || 'n/a'} | ${formatSafeMelhorEnvioLogDetail(data, rawText)} | fullBody=${safeFullBody || '(vazio)'}`
     );
   }
   return {
@@ -949,6 +989,7 @@ async function callMelhorEnvioApi(session, apiPath, method = 'POST', body, _retr
     contentType,
     finalUrl: currentUrl,
     redirected,
+    requestId,
     rawPreview,
   };
 }
@@ -1910,8 +1951,25 @@ async function markCoraWebhookEventProcessed(eventId, eventType, resourceId) {
 
 // Optional hook registered inside createServer to send paid orders to Melhor Envio cart (never buys labels)
 let onOrderPaidMelhorEnvioHook = null;
+const activeCoraSyncLocks = new Set();
+const CORA_AUTO_POLL_INTERVAL_MS = 60_000;
+const CORA_AUTO_POLL_INITIAL_DELAY_MS = 15_000;
+const CORA_AUTO_POLL_MIN_COOLDOWN_MS = 45_000;
+const CORA_AUTO_POLL_MAX_PER_CYCLE = 15;
+const CORA_AUTO_POLL_MAX_AGE_MS =
+  (Number(process.env.CORA_AUTO_POLL_MAX_AGE_HOURS) > 0
+    ? Number(process.env.CORA_AUTO_POLL_MAX_AGE_HOURS)
+    : 72) *
+  60 *
+  60 *
+  1000;
 
 async function verifyAndSyncCoraOrder(orderCode, { expectedInvoiceId = null } = {}) {
+  if (activeCoraSyncLocks.has(orderCode)) {
+    return { ok: false, reason: 'sync_in_progress', order: null, payment: null };
+  }
+  activeCoraSyncLocks.add(orderCode);
+  try {
   const order = await db.findOrderByCode(orderCode);
   if (!order) {
     return { ok: false, reason: 'order_not_found', order: null, payment: null };
@@ -1925,9 +1983,12 @@ async function verifyAndSyncCoraOrder(orderCode, { expectedInvoiceId = null } = 
     return { ok: false, reason: 'invoice_mismatch', order, payment };
   }
 
-  // Already confirmed paid/delivered — idempotent return
+  // Already confirmed paid/delivered or cancelled — idempotent return (never overwrite cancelled orders)
   if (order.status === 'paid' || order.status === 'delivered') {
     return { ok: true, alreadyPaid: true, order, payment };
+  }
+  if (order.status === 'cancelled') {
+    return { ok: true, cancelled: true, order, payment };
   }
 
   const invoice = await getCoraInvoice(payment.coraInvoiceId);
@@ -2003,6 +2064,9 @@ async function verifyAndSyncCoraOrder(orderCode, { expectedInvoiceId = null } = 
   }
   await saveCoraPaymentRecord(order.code, updatedPayment);
   return { ok: true, markedPaid: false, order, payment: updatedPayment };
+  } finally {
+    activeCoraSyncLocks.delete(orderCode);
+  }
 }
 const ALLOWED_CLICK_PRODUCTS = new Set(['veludo', 'madeira', 'oferta_relampago']);
 const CLICK_RETENTION_MS = 35 * 24 * 60 * 60 * 1000;
@@ -5495,6 +5559,7 @@ async function startServer() {
   app.post('/api/webhooks/cora', webhookRateLimiter, async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     if (!verifyCoraWebhookSecret(req)) {
+      console.warn('[CORA_WEBHOOK_UNAUTHORIZED]', JSON.stringify({ path: '/api/webhooks/cora' }));
       res.status(401).json({ error: 'Unauthorized webhook.' });
       return;
     }
@@ -5502,6 +5567,11 @@ async function startServer() {
     const eventId = String(req.get('webhook-event-id') || '').trim();
     const eventType = String(req.get('webhook-event-type') || '').trim().toLowerCase();
     const resourceId = String(req.get('webhook-resource-id') || '').trim();
+
+    console.log(
+      '[CORA_WEBHOOK_RECEIVED]',
+      JSON.stringify({ eventId: eventId || null, eventType: eventType || null, resourceId: resourceId || null })
+    );
 
     if (!resourceId || !eventType) {
       res.status(400).json({ error: 'Missing webhook headers.' });
@@ -6460,6 +6530,8 @@ async function startServer() {
     }
   }
 
+  const activeMeCartLocks = new Set();
+
   async function sendOrderToMelhorEnvioCart(
     orderCode,
     { req = null, serviceIdOverride = null, toOverride = null, volumeOverride = null, trigger = 'auto' } = {}
@@ -6468,6 +6540,11 @@ async function startServer() {
     if (!cleanCode) {
       return { ok: false, status: 400, error: 'Código de pedido inválido.' };
     }
+    if (activeMeCartLocks.has(cleanCode)) {
+      return { ok: false, status: 409, error: 'Envio para o carrinho do Melhor Envio já está em andamento para este pedido.' };
+    }
+    activeMeCartLocks.add(cleanCode);
+    try {
 
     const recordError = async (httpStatus, errorMsg, extraLog = {}) => {
       await saveOrderMeCartState(cleanCode, {
@@ -6665,7 +6742,15 @@ async function startServer() {
         return recordError(
           result.status >= 400 && result.status < 500 ? result.status : 500,
           apiError,
-          { responseBody: sanitizeMelhorEnvioDataForLog(result.data) }
+          {
+            httpStatus: result.status,
+            contentType: result.contentType || null,
+            finalUrl: result.finalUrl || null,
+            redirected: Boolean(result.redirected),
+            requestId: result.requestId || null,
+            responseBody: sanitizeMelhorEnvioDataForLog(result.data),
+            rawPreview: result.rawPreview || null,
+          }
         );
       }
 
@@ -6707,8 +6792,15 @@ async function startServer() {
       return recordError(
         500,
         'Erro de comunicação ao adicionar o envio ao carrinho do Melhor Envio.',
-        { exception: err?.message || 'failed' }
+        {
+          endpoint: `${getMelhorEnvioBaseUrl()}/api/v2/me/cart`,
+          env: isMelhorEnvioSandbox() ? 'sandbox' : 'production',
+          exception: formatMelhorEnvioExceptionForLog(err),
+        }
       );
+    }
+    } finally {
+      activeMeCartLocks.delete(cleanCode);
     }
   }
 
@@ -8118,6 +8210,77 @@ async function startServer() {
     console.log(
       `CABIDE BOM server running on http://0.0.0.0:${port} (${isProd ? 'production' : 'development'})`
     );
+  });
+
+  // Lightweight background Cora poller: checks ONLY recent unpaid orders with a Cora invoice
+  // (idempotent via activeCoraSyncLocks + activeMeCartLocks; triggers auto-cart once paid)
+  let coraAutoPollRunning = false;
+  async function runCoraAutoPollCycle() {
+    if (coraAutoPollRunning || !isCoraConfigured()) return;
+    coraAutoPollRunning = true;
+    try {
+      const [allOrders, coraMap] = await Promise.all([
+        db.listAllOrders(),
+        loadCoraPaymentsMap(),
+      ]);
+      const nowMs = Date.now();
+      const cutoffMs = nowMs - CORA_AUTO_POLL_MAX_AGE_MS;
+      const candidates = allOrders
+        .filter((ord) => {
+          if (!ord || (ord.status || 'awaiting_payment') !== 'awaiting_payment') {
+            return false;
+          }
+          const pay = coraMap[ord.code];
+          if (!pay?.coraInvoiceId || pay.status === 'cancelled' || pay.status === 'paid') {
+            return false;
+          }
+          const createdMs = ord.createdAt ? new Date(ord.createdAt).getTime() : 0;
+          if (!Number.isFinite(createdMs) || createdMs < cutoffMs) {
+            return false;
+          }
+          const lastMs = pay.lastCheckedAt ? new Date(pay.lastCheckedAt).getTime() : 0;
+          return !Number.isFinite(lastMs) || nowMs - lastMs >= CORA_AUTO_POLL_MIN_COOLDOWN_MS;
+        })
+        .slice(0, CORA_AUTO_POLL_MAX_PER_CYCLE);
+
+      for (const ord of candidates) {
+        if (activeCoraSyncLocks.has(ord.code)) continue;
+        try {
+          const syncRes = await verifyAndSyncCoraOrder(ord.code);
+          if (syncRes?.markedPaid) {
+            console.log(
+              '[CORA_AUTO_POLL_CONFIRMED]',
+              JSON.stringify({ orderCode: ord.code })
+            );
+          }
+        } catch (err) {
+          console.error(
+            '[CORA_AUTO_POLL_ERROR]',
+            JSON.stringify({
+              orderCode: ord.code,
+              code: err?.code || null,
+              message: err?.message || String(err),
+            })
+          );
+        }
+      }
+    } catch (err) {
+      console.error('[CORA_AUTO_POLL_CYCLE_ERROR]', err?.message || String(err));
+    } finally {
+      coraAutoPollRunning = false;
+    }
+  }
+  const coraPollBootTimer = setTimeout(() => {
+    void runCoraAutoPollCycle();
+  }, CORA_AUTO_POLL_INITIAL_DELAY_MS);
+  coraPollBootTimer.unref();
+  const coraPollInterval = setInterval(() => {
+    void runCoraAutoPollCycle();
+  }, CORA_AUTO_POLL_INTERVAL_MS);
+  coraPollInterval.unref();
+  server.on('close', () => {
+    clearTimeout(coraPollBootTimer);
+    clearInterval(coraPollInterval);
   });
 
   // WebSocket bridge for real-time voice Q&A via Gemini Live (apiVersion: v1beta)
