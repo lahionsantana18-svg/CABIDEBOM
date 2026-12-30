@@ -14,6 +14,7 @@ import CancelOrderModal from './components/CancelOrderModal';
 import MyOrdersModal from './components/MyOrdersModal';
 import { VoiceAssistantModal, VoiceHeroButton } from './components/VoiceAssistant';
 import SeoHead, { type SeoProductEntry } from './components/SeoHead';
+import { trackMetaPixelEvent } from './utils/metaPixel';
 import type {
   AuthRole,
   CustomerAddress,
@@ -863,15 +864,56 @@ export default function App() {
     setWoodYaw(deg);
   };
 
+  const initialViewContentFiredRef = useRef(false);
+
   const selectProduct = (id: ProductId, scrollToConfig = false) => {
     const product = getProductById(id);
+    const defaultKit =
+      product.kits.find((k) => k.id === product.defaultKitId) ?? product.kits[0];
     setSelectedProductId(id);
     setSelectedKitId(product.defaultKitId);
     setConfigQty(1);
+    if (defaultKit) {
+      const livePrice =
+        id === 'veludo' && defaultKit.id === 'veludo-20'
+          ? isFlashSaleActive
+            ? flashSale.veludoPrice
+            : flashSale.veludoNormalPrice
+          : id === 'madeira' && defaultKit.id === 'madeira-12'
+          ? isFlashSaleActive
+            ? flashSale.madeiraPrice
+            : flashSale.madeiraNormalPrice
+          : defaultKit.price;
+      trackMetaPixelEvent('ViewContent', {
+        content_name: product.name,
+        content_ids: [defaultKit.id],
+        content_type: 'product',
+        value: Number(livePrice.toFixed(2)),
+        currency: 'BRL',
+      });
+    }
     if (scrollToConfig) {
       document.getElementById('kits')?.scrollIntoView({ behavior: 'smooth' });
     }
   };
+
+  useEffect(() => {
+    if (initialViewContentFiredRef.current) return;
+    initialViewContentFiredRef.current = true;
+    const initialProduct = getProductById('veludo');
+    const initialKit =
+      initialProduct.kits.find((k) => k.id === initialProduct.defaultKitId) ??
+      initialProduct.kits[0];
+    if (initialKit) {
+      trackMetaPixelEvent('ViewContent', {
+        content_name: initialProduct.name,
+        content_ids: [initialKit.id],
+        content_type: 'product',
+        value: Number(initialKit.price.toFixed(2)),
+        currency: 'BRL',
+      });
+    }
+  }, []);
 
   const displayWhatsApp = formatDisplayWhatsApp(storeConfig.whatsapp);
   const flashEndsMs = flashSale.endsAt ? Date.parse(flashSale.endsAt) : NaN;
@@ -987,6 +1029,20 @@ export default function App() {
 
   const addToBag = (productId: ProductId, kitId: string, qty = 1) => {
     const maxAllowed = 50;
+    const product = getProductById(productId);
+    const kit = product.kits.find((k) => k.id === kitId);
+    if (kit) {
+      const safeQty = Math.min(maxAllowed, Math.max(1, qty));
+      const unitPrice = getEffectiveKitPrice(productId, kit);
+      trackMetaPixelEvent('AddToCart', {
+        content_name: product.name,
+        content_ids: [kit.id],
+        content_type: 'product',
+        num_items: safeQty,
+        value: Number((unitPrice * safeQty).toFixed(2)),
+        currency: 'BRL',
+      });
+    }
     setBagEntries((prev) => {
       const idx = prev.findIndex(
         (it) => it.productId === productId && it.kitId === kitId

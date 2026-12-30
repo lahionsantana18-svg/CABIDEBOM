@@ -7,6 +7,10 @@ import {
 } from '../types/auth';
 import { type StorePaymentConfig } from '../config/store';
 import type { ShippingPackageSpec } from '../types/admin';
+import {
+  trackMetaPixelEvent,
+  trackMetaPurchaseOnce,
+} from '../utils/metaPixel';
 
 export interface BagItem {
   productId: 'veludo' | 'madeira';
@@ -141,6 +145,8 @@ export default function BagDrawer({
     city: string;
     itemsSummary: Array<{ qty: number; productName: string; label: string; price: number }>;
     shippingLabel: string | null;
+    contentIds: string[];
+    totalQty: number;
   } | null>(null);
   const [pixPayload, setPixPayload] = useState('');
   const [pixQrUrl, setPixQrUrl] = useState('');
@@ -272,6 +278,24 @@ export default function BagDrawer({
       window.clearInterval(timer);
     };
   }, [open, step, confirmedOrder?.code, paymentInfo?.configured, paymentInfo?.status]);
+
+  // Fire Meta Pixel Purchase only when payment is genuinely confirmed (deduplicated per order)
+  useEffect(() => {
+    if (
+      step !== 'confirmed' ||
+      !confirmedOrder?.code ||
+      (paymentInfo?.status !== 'paid' && paymentInfo?.status !== 'delivered')
+    ) {
+      return;
+    }
+    trackMetaPurchaseOnce(confirmedOrder.code, {
+      value: Number(confirmedOrder.total.toFixed(2)),
+      currency: 'BRL',
+      content_ids: confirmedOrder.contentIds,
+      content_type: 'product',
+      num_items: confirmedOrder.totalQty,
+    });
+  }, [step, confirmedOrder, paymentInfo?.status]);
 
   if (!open) return null;
 
@@ -495,6 +519,8 @@ export default function BagDrawer({
               selectedQuote.deliveryTime ? ` (${selectedQuote.deliveryTime} dias úteis)` : ''
             } — ${formatBRL(selectedQuote.price)}`
           : null,
+        contentIds: items.map((it) => it.kitId),
+        totalQty: totalCount,
       });
       onClearBag();
       setStep('confirmed');
@@ -1343,6 +1369,13 @@ export default function BagDrawer({
                 className="btn btn-primary btn-full"
                 onClick={() => {
                   setSubmitError('');
+                  trackMetaPixelEvent('InitiateCheckout', {
+                    content_ids: items.map((it) => it.kitId),
+                    content_type: 'product',
+                    num_items: totalCount,
+                    value: Number(subtotal.toFixed(2)),
+                    currency: 'BRL',
+                  });
                   setStep('checkout');
                 }}
               >

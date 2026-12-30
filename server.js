@@ -2216,7 +2216,12 @@ async function startServer() {
             useDefaults: false,
             directives: {
               defaultSrc: ["'self'"],
-              scriptSrc: ["'self'", 'https://www.googletagmanager.com'],
+              scriptSrc: [
+                "'self'",
+                'https://www.googletagmanager.com',
+                'https://connect.facebook.net',
+                "'sha256-G3ELPuZ8VC6ggJhiQjy0kivXjug2NXAUoMeh3yoEvqM='",
+              ],
               styleSrc: ["'self'", "'unsafe-inline'"],
               imgSrc: [
                 "'self'",
@@ -2225,6 +2230,7 @@ async function startServer() {
                 'https://www.google-analytics.com',
                 'https://*.google-analytics.com',
                 'https://*.googletagmanager.com',
+                'https://www.facebook.com',
               ],
               mediaSrc: ["'self'", 'blob:'],
               fontSrc: ["'self'", 'data:'],
@@ -2236,6 +2242,8 @@ async function startServer() {
                 'https://*.google-analytics.com',
                 'https://*.analytics.google.com',
                 'https://*.googletagmanager.com',
+                'https://www.facebook.com',
+                'https://connect.facebook.net',
               ],
               objectSrc: ["'none'"],
               baseUri: ["'self'"],
