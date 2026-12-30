@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import gsap from 'gsap';
 import { ScrollTrigger } from 'gsap/ScrollTrigger';
 import Lenis from 'lenis';
@@ -13,6 +13,7 @@ import BagDrawer, { type BagItem } from './components/BagDrawer';
 import CancelOrderModal from './components/CancelOrderModal';
 import MyOrdersModal from './components/MyOrdersModal';
 import { VoiceAssistantModal, VoiceHeroButton } from './components/VoiceAssistant';
+import SeoHead, { type SeoProductEntry } from './components/SeoHead';
 import type {
   AuthRole,
   CustomerAddress,
@@ -334,6 +335,9 @@ function WhatsAppIcon({ size = 17 }: { size?: number }) {
 
 export default function App() {
   const [theme, setTheme] = useState<'light' | 'dark'>('light');
+  const [activeSection, setActiveSection] = useState<string>(() =>
+    typeof window !== 'undefined' ? window.location.hash : ''
+  );
   const [heroProductId, setHeroProductId] = useState<ProductId>('veludo');
   const [detailModel, setDetailModel] = useState<ProductId>('veludo');
   const [activeStage, setActiveStage] = useState<number>(0);
@@ -503,6 +507,12 @@ export default function App() {
       const nextUrl = `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ''}${window.location.hash}`;
       window.history.replaceState({}, '', nextUrl);
     }
+  }, []);
+
+  useEffect(() => {
+    const syncSection = () => setActiveSection(window.location.hash || '');
+    window.addEventListener('hashchange', syncSection);
+    return () => window.removeEventListener('hashchange', syncSection);
   }, []);
 
   const fetchPublicReviews = () => {
@@ -900,6 +910,38 @@ export default function App() {
     return kit.price;
   };
 
+  const seoProducts: SeoProductEntry[] = useMemo(
+    () =>
+      PRODUCTS.map((product) => ({
+        id: product.id,
+        name: product.name,
+        description: product.heroSub,
+        image: product.image,
+        kits: product.kits.map((kit) => ({
+          id: kit.id,
+          label: kit.label,
+          units: kit.units,
+          price:
+            product.id === 'veludo' && kit.id === 'veludo-20'
+              ? isFlashSaleActive
+                ? flashSale.veludoPrice
+                : flashSale.veludoNormalPrice
+              : product.id === 'madeira' && kit.id === 'madeira-12'
+              ? isFlashSaleActive
+                ? flashSale.madeiraPrice
+                : flashSale.madeiraNormalPrice
+              : kit.price,
+        })),
+      })),
+    [
+      isFlashSaleActive,
+      flashSale.veludoPrice,
+      flashSale.veludoNormalPrice,
+      flashSale.madeiraPrice,
+      flashSale.madeiraNormalPrice,
+    ]
+  );
+
   const activeSelectedFlashDeal = liveFlashDeals.find(
     (d) => d.productId === selectedProduct.id && d.kitId === selectedKit.id
   );
@@ -1059,6 +1101,11 @@ export default function App() {
 
   return (
     <>
+      <SeoHead
+        activeSection={activeSection}
+        selectedProductId={selectedProductId}
+        products={seoProducts}
+      />
       <header className="site-header" id="site-header">
         <div className="container header-inner">
           <a href="#hero" className="brand-wordmark">
@@ -1175,7 +1222,7 @@ export default function App() {
                 {heroProduct.name} · {heroProduct.kicker}
               </p>
               <h1 className="hero-title">
-                Organização que começa pelo caimento.
+                Cabides organizadores com caimento impecável.
               </h1>
               <p className="hero-sub">{heroProduct.heroSub}</p>
 
@@ -1235,7 +1282,11 @@ export default function App() {
               <div className="hanger-tilt-wrap" ref={tiltWrapRef}>
                 <img
                   src={heroProduct.image}
-                  alt={`${heroProduct.name} CABIDE BOM com gancho metálico cromado e barra inferior`}
+                  alt={
+                    heroProduct.id === 'veludo'
+                      ? 'Cabide de Veludo Preto antideslizante slim CABIDE BOM com gancho metálico cromado, cavas para alças e barra para calças'
+                      : 'Cabide de Madeira Natural maciça envernizada CABIDE BOM com gancho metálico cromado, cavas laterais e barra para calças'
+                  }
                   className="hanger-hero-img"
                   width={937}
                   height={503}
@@ -1287,9 +1338,10 @@ export default function App() {
         {/* COLEÇÃO: Os 2 Modelos CABIDE BOM lado a lado */}
         <section id="colecao" className="collection-section">
           <div className="container">
-            <h2 className="section-title">Dois modelos essenciais.</h2>
+            <h2 className="section-title">Cabides de veludo slim e madeira maciça.</h2>
             <p className="section-sub">
-              Combine veludo antiderrapante para peças leves com madeira maciça
+              Escolha o kit de cabides ideal para o seu guarda-roupa: cabide
+              antideslizante de veludo para peças leves e madeira natural maciça
               para casacos, blazers e ternos estruturados.
             </p>
 
@@ -1301,7 +1353,11 @@ export default function App() {
                     <div className="product-card-media">
                       <img
                         src={product.image}
-                        alt={product.name}
+                        alt={
+                          product.id === 'veludo'
+                            ? 'Kit de cabide de veludo preto antideslizante slim com gancho cromado e barra para calças — CABIDE BOM'
+                            : 'Kit de cabide de madeira natural maciça envernizada com gancho cromado e barra para calças — CABIDE BOM'
+                        }
                         className={`product-card-img is-${product.id}`}
                       />
                     </div>
@@ -1558,7 +1614,7 @@ export default function App() {
             </div>
 
             <div className="space-copy">
-              <h2 className="section-title">Mais espaço no mesmo varão.</h2>
+              <h2 className="section-title">Cabide slim: mais espaço no mesmo varão.</h2>
               <p className="section-sub">
                 Enquanto cabides grossos de plástico ou madeira desperdiçam
                 centímetros valiosos a cada peça, o perfil fino em veludo
@@ -1608,7 +1664,7 @@ export default function App() {
         <section id="video" className="bento-section">
           <div className="container">
             <div className="section-header-stack">
-              <h2 className="section-title">Veja em todos os ângulos.</h2>
+              <h2 className="section-title">Conheça cada detalhe em todos os ângulos.</h2>
               <div className="bento-header-controls">
                 <div
                   className="segmented-control"
@@ -1860,7 +1916,7 @@ export default function App() {
                       src={selectedProduct.image}
                       alt={
                         i === total - 1
-                          ? `${selectedProduct.name} — ${selectedKit.label}`
+                          ? `${selectedProduct.name} organizador — ${selectedKit.label} CABIDE BOM`
                           : ''
                       }
                       aria-hidden={i < total - 1}
@@ -1883,7 +1939,7 @@ export default function App() {
             </div>
 
             <div className="order-panel">
-              <p className="order-kicker">{selectedProduct.kicker} · Em estoque</p>
+              <p className="order-kicker">Kit de cabides · {selectedProduct.kicker} · Em estoque</p>
               <h2 className="section-title">{selectedProduct.name}</h2>
 
               <div className="config-group">

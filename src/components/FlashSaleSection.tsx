@@ -107,7 +107,11 @@ export default function FlashSaleSection({
                   <span className="flash-discount-flag">-{deal.discountPct}%</span>
                   <img
                     src={deal.image}
-                    alt={`${deal.name} — ${deal.kitLabel}`}
+                    alt={
+                      deal.productId === 'veludo'
+                        ? `${deal.name} antideslizante slim — ${deal.kitLabel} CABIDE BOM`
+                        : `${deal.name} maciça — ${deal.kitLabel} CABIDE BOM`
+                    }
                     className={`flash-card-img is-${deal.productId}`}
                   />
                 </div>
