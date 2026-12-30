@@ -1903,6 +1903,9 @@ async function markCoraWebhookEventProcessed(eventId, eventType, resourceId) {
   );
 }
 
+// Optional hook registered inside createServer to send paid orders to Melhor Envio cart (never buys labels)
+let onOrderPaidMelhorEnvioHook = null;
+
 async function verifyAndSyncCoraOrder(orderCode, { expectedInvoiceId = null } = {}) {
   const order = await db.findOrderByCode(orderCode);
   if (!order) {
@@ -1968,6 +1971,19 @@ async function verifyAndSyncCoraOrder(orderCode, { expectedInvoiceId = null } = 
         env: payment.env,
       })
     );
+    if (typeof onOrderPaidMelhorEnvioHook === 'function') {
+      try {
+        await onOrderPaidMelhorEnvioHook(order.code);
+      } catch (meErr) {
+        console.error(
+          '[MELHOR_ENVIO_AUTO_CART_ERROR]',
+          JSON.stringify({
+            orderCode: order.code,
+            message: meErr?.message || String(meErr),
+          })
+        );
+      }
+    }
     return {
       ok: true,
       alreadyPaid: false,
@@ -3581,6 +3597,17 @@ async function startServer() {
         await db.saveOrderShippingDetails(code, recipientSnapshot);
       }
 
+      const selectedShipping = sanitizeShippingServiceSelection(req.body?.shippingService);
+      if (selectedShipping) {
+        try {
+          const selections = await loadJsonObjectSetting(ORDER_SHIPPING_SELECTIONS_KEY);
+          selections[code] = { ...selectedShipping, savedAt: new Date().toISOString() };
+          await db.setStoreSetting(ORDER_SHIPPING_SELECTIONS_KEY, selections);
+        } catch (selErr) {
+          console.error('Failed to save selected shipping service:', selErr?.message || selErr);
+        }
+      }
+
       const orderSummary = await buildOrderSummaryAsync(created);
 
       try {
@@ -3938,6 +3965,12 @@ async function startServer() {
 
       // Paid order: NEVER refund automatically — register request and alert Admin
       if (order.status === 'paid') {
+        let meCancelResult = { attempted: false, ok: true, error: null };
+        try {
+          meCancelResult = await cancelMelhorEnvioShipmentForOrder(code, { onlyCart: true });
+        } catch (meErr) {
+          meCancelResult = { attempted: true, ok: false, error: meErr?.message || 'Falha ao remover do carrinho do Melhor Envio.' };
+        }
         cancellationsMap[code] = {
           status: 'refund_pending',
           requestedAt: nowIso,
@@ -3949,11 +3982,18 @@ async function startServer() {
           needsAdminAttention: true,
           coraCancelled: false,
           coraCancelError: null,
+          meCancelled: meCancelResult.attempted ? meCancelResult.ok : false,
+          meCancelError: meCancelResult.error || null,
         };
         await db.setStoreSetting(ORDER_CANCELLATIONS_KEY, cancellationsMap);
         console.log(
           '[ORDER_CANCEL_REQUESTED_PAID]',
-          JSON.stringify({ orderCode: code, coraInvoiceId: coraRec?.coraInvoiceId || null })
+          JSON.stringify({
+            orderCode: code,
+            coraInvoiceId: coraRec?.coraInvoiceId || null,
+            meCancelAttempted: meCancelResult.attempted,
+            meCancelOk: meCancelResult.ok,
+          })
         );
         res.json({
           ok: true,
@@ -4011,6 +4051,13 @@ async function startServer() {
         }
       }
 
+      let meCancelResult = { attempted: false, ok: true, error: null };
+      try {
+        meCancelResult = await cancelMelhorEnvioShipmentForOrder(code, { onlyCart: false });
+      } catch (meErr) {
+        meCancelResult = { attempted: true, ok: false, error: meErr?.message || 'Falha ao cancelar envio no Melhor Envio.' };
+      }
+
       await db.updateOrderStatus(code, 'cancelled');
       cancellationsMap[code] = {
         status: 'cancelled',
@@ -4020,9 +4067,14 @@ async function startServer() {
         contactType,
         wasPaid: false,
         needsManualRefund: false,
-        needsAdminAttention: Boolean(coraRec?.coraInvoiceId && !coraCancelled),
+        needsAdminAttention: Boolean(
+          (coraRec?.coraInvoiceId && !coraCancelled) ||
+            (meCancelResult.attempted && !meCancelResult.ok)
+        ),
         coraCancelled,
         coraCancelError,
+        meCancelled: meCancelResult.attempted ? meCancelResult.ok : false,
+        meCancelError: meCancelResult.error || null,
       };
       await db.setStoreSetting(ORDER_CANCELLATIONS_KEY, cancellationsMap);
 
@@ -4033,6 +4085,9 @@ async function startServer() {
           coraInvoiceId: coraRec?.coraInvoiceId || null,
           coraCancelled,
           coraCancelError,
+          meCancelAttempted: meCancelResult.attempted,
+          meCancelOk: meCancelResult.ok,
+          meCancelError: meCancelResult.error || null,
         })
       );
 
@@ -4450,6 +4505,8 @@ async function startServer() {
         fulfillmentMap,
         shipmentsRaw,
         coraMap,
+        shippingSelectionsMap,
+        meCartStateMap,
       ] = await Promise.all([
         db.listAllOrders(),
         loadJsonObjectSetting(ORDER_CANCELLATIONS_KEY),
@@ -4457,6 +4514,8 @@ async function startServer() {
         loadJsonObjectSetting(ORDER_FULFILLMENT_KEY),
         loadJsonObjectSetting('melhorenvio_shipments'),
         loadCoraPaymentsMap(),
+        loadJsonObjectSetting(ORDER_SHIPPING_SELECTIONS_KEY),
+        loadJsonObjectSetting(ORDER_ME_CART_STATE_KEY),
       ]);
       const shipmentsList = Array.isArray(shipmentsRaw?.items)
         ? shipmentsRaw.items
@@ -4476,6 +4535,12 @@ async function startServer() {
           fulfillment,
         });
         const tracking = extractOrderTracking(ord.code, fulfillment, shipmentsList);
+        const meInfo = computeOrderMelhorEnvioCartInfo(
+          ord.code,
+          shipmentsList,
+          meCartStateMap[ord.code] || null
+        );
+        const selectedShipping = shippingSelectionsMap[ord.code] || null;
         const coraTotal =
           Number.isFinite(Number(coraRec?.amountCents)) &&
           Number(coraRec.amountCents) > 0
@@ -4501,6 +4566,12 @@ async function startServer() {
           itemCount: Array.isArray(ord.items)
             ? ord.items.reduce((sum, it) => sum + Number(it?.qty || 1), 0)
             : 0,
+          selectedShipping,
+          meCartStatus: meInfo.status,
+          meCartLabel: meInfo.label,
+          meCartError: meInfo.error,
+          meShipmentId: meInfo.shipmentId,
+          meProtocol: meInfo.protocol,
         };
       });
       res.json({ orders });
@@ -4559,6 +4630,11 @@ async function startServer() {
         const prevFulfillment = fulfillmentMap[code] || {};
 
         if (rawStage === 'cancelled') {
+          try {
+            await cancelMelhorEnvioShipmentForOrder(code, { onlyCart: false });
+          } catch (meErr) {
+            console.error('[MELHOR_ENVIO_CANCEL_ERROR]', JSON.stringify({ orderCode: code, message: meErr?.message || String(meErr) }));
+          }
           await db.updateOrderStatus(code, 'cancelled');
           delete shippedFlagsMap[code];
           fulfillmentMap[code] = {
@@ -5503,6 +5579,659 @@ async function startServer() {
     }
   }
 
+  const ORDER_SHIPPING_SELECTIONS_KEY = 'order_shipping_selections_v1';
+  const ORDER_ME_CART_STATE_KEY = 'order_me_cart_state_v1';
+  const ACTIVE_ME_SHIPMENT_STATUSES = new Set([
+    'cart',
+    'pending',
+    'released',
+    'paid',
+    'generated',
+    'posted',
+    'delivered',
+  ]);
+  const GENERATED_ME_SHIPMENT_STATUSES = new Set([
+    'generated',
+    'posted',
+    'released',
+    'delivered',
+  ]);
+
+  function sanitizeShippingServiceSelection(raw) {
+    if (!raw || typeof raw !== 'object') return null;
+    const serviceId = Number(raw.id ?? raw.serviceId ?? raw.service);
+    if (!Number.isInteger(serviceId) || serviceId <= 0) return null;
+    const rawPrice = Number(raw.price);
+    const deliveryTime = Number(raw.deliveryTime ?? raw.delivery_time);
+    return {
+      serviceId,
+      company: sanitizeText(raw.company || '', 60),
+      name: sanitizeText(raw.name || '', 60),
+      price: Number.isFinite(rawPrice) && rawPrice >= 0 ? Number(rawPrice.toFixed(2)) : null,
+      deliveryTime: Number.isInteger(deliveryTime) && deliveryTime > 0 ? deliveryTime : null,
+    };
+  }
+
+  function sanitizeMelhorEnvioDataForLog(data) {
+    const REDACT_KEYS = new Set([
+      'access_token',
+      'refresh_token',
+      'authorization',
+      'token',
+      'secret',
+      'client_secret',
+      'document',
+      'company_document',
+      'cpf',
+      'cnpj',
+      'email',
+      'phone',
+      'address',
+      'number',
+      'complement',
+      'district',
+      'name',
+    ]);
+    const scrub = (val, depth = 0) => {
+      if (depth > 4) return '[depth]';
+      if (val === null || val === undefined) return val;
+      if (typeof val === 'string') return val.slice(0, 240);
+      if (typeof val === 'number' || typeof val === 'boolean') return val;
+      if (Array.isArray(val)) return val.slice(0, 12).map((x) => scrub(x, depth + 1));
+      if (typeof val === 'object') {
+        const out = {};
+        for (const [k, v] of Object.entries(val).slice(0, 25)) {
+          out[k] = REDACT_KEYS.has(k.toLowerCase()) ? '[redacted]' : scrub(v, depth + 1);
+        }
+        return out;
+      }
+      return String(val).slice(0, 120);
+    };
+    try {
+      return JSON.stringify(scrub(data));
+    } catch {
+      return '[unserializable]';
+    }
+  }
+
+  function computeOrderMelhorEnvioCartInfo(orderCode, shipmentsList, cartState) {
+    const matching = Array.isArray(shipmentsList)
+      ? shipmentsList.filter((sh) => sh?.orderCode === orderCode)
+      : [];
+    const active = matching.find((sh) =>
+      ACTIVE_ME_SHIPMENT_STATUSES.has(String(sh?.status || '').toLowerCase())
+    );
+    if (active) {
+      const st = String(active.status || '').toLowerCase();
+      if (GENERATED_ME_SHIPMENT_STATUSES.has(st)) {
+        return {
+          status: 'generated',
+          label: 'Etiqueta gerada',
+          error: null,
+          shipmentId: String(active.id || ''),
+          protocol: active.protocol || null,
+        };
+      }
+      return {
+        status: 'cart',
+        label: 'No carrinho do Melhor Envio',
+        error: null,
+        shipmentId: String(active.id || ''),
+        protocol: active.protocol || null,
+      };
+    }
+    if (cartState?.status === 'error' && cartState?.error) {
+      return {
+        status: 'error',
+        label: 'Erro ao enviar',
+        error: String(cartState.error),
+        shipmentId: null,
+        protocol: null,
+      };
+    }
+    const cancelledOnly = matching.find(
+      (sh) => String(sh?.status || '').toLowerCase() === 'cancelled'
+    );
+    if (cancelledOnly) {
+      return {
+        status: 'cancelled',
+        label: 'Cancelado no Melhor Envio',
+        error: null,
+        shipmentId: String(cancelledOnly.id || ''),
+        protocol: cancelledOnly.protocol || null,
+      };
+    }
+    return {
+      status: 'not_sent',
+      label: 'Ainda não enviado',
+      error: null,
+      shipmentId: null,
+      protocol: null,
+    };
+  }
+
+  async function saveOrderMeCartState(orderCode, statePatch) {
+    try {
+      const map = await loadJsonObjectSetting(ORDER_ME_CART_STATE_KEY);
+      if (statePatch === null) {
+        delete map[orderCode];
+      } else {
+        map[orderCode] = { ...statePatch, updatedAt: new Date().toISOString() };
+      }
+      await db.setStoreSetting(ORDER_ME_CART_STATE_KEY, map);
+    } catch (err) {
+      console.error('Failed to persist ME cart state:', err?.message || err);
+    }
+  }
+
+  async function sendOrderToMelhorEnvioCart(
+    orderCode,
+    { req = null, serviceIdOverride = null, toOverride = null, volumeOverride = null, trigger = 'auto' } = {}
+  ) {
+    const cleanCode = normalizeOrderCode(orderCode);
+    if (!cleanCode) {
+      return { ok: false, status: 400, error: 'Código de pedido inválido.' };
+    }
+
+    const recordError = async (httpStatus, errorMsg, extraLog = {}) => {
+      await saveOrderMeCartState(cleanCode, {
+        status: 'error',
+        error: errorMsg,
+        httpStatus: httpStatus || 0,
+        trigger,
+      });
+      console.error(
+        '[MELHOR_ENVIO_CART_ERROR]',
+        JSON.stringify({
+          orderCode: cleanCode,
+          trigger,
+          httpStatus: httpStatus || 0,
+          error: errorMsg,
+          ...extraLog,
+        })
+      );
+      return { ok: false, status: httpStatus || 500, error: errorMsg };
+    };
+
+    const existingItems = await readShipmentHistory();
+    const existingActive = existingItems.find(
+      (sh) =>
+        sh?.orderCode === cleanCode &&
+        ACTIVE_ME_SHIPMENT_STATUSES.has(String(sh?.status || '').toLowerCase())
+    );
+    if (existingActive) {
+      await saveOrderMeCartState(cleanCode, {
+        status: GENERATED_ME_SHIPMENT_STATUSES.has(String(existingActive.status || '').toLowerCase())
+          ? 'generated'
+          : 'cart',
+        shipmentId: String(existingActive.id),
+        protocol: existingActive.protocol || null,
+        error: null,
+        trigger,
+      });
+      return {
+        ok: true,
+        alreadyExists: true,
+        order: {
+          id: String(existingActive.id),
+          protocol: existingActive.protocol || '',
+          status: existingActive.status || 'cart',
+          price: existingActive.price ?? null,
+        },
+      };
+    }
+
+    const { session, reason } = await resolveActiveMelhorEnvioSessionWithReason(req);
+    if (!session) {
+      const reasonMsg =
+        reason === 'sandbox_mismatch'
+          ? 'Token do Melhor Envio pertence a outro ambiente (Sandbox vs Produção). Reconecte a conta no Painel Admin.'
+          : reason === 'expired' || reason === 'refresh_failed'
+          ? 'Sessão do Melhor Envio expirada. Reconecte a conta no Painel Admin.'
+          : 'Conecte sua conta do Melhor Envio no Painel Administrativo primeiro.';
+      return recordError(401, reasonMsg, { reason });
+    }
+
+    const order = await db.findOrderByCode(cleanCode);
+    if (!order) {
+      return recordError(404, 'Pedido não encontrado.');
+    }
+    const orderStatus = String(order.status || 'awaiting_payment');
+    if (orderStatus !== 'paid' && orderStatus !== 'delivered') {
+      return recordError(
+        409,
+        'Pagamento não confirmado. O envio ao Melhor Envio só é liberado após a confirmação bancária real do Pix na Cora.'
+      );
+    }
+
+    const [storedSender, savedRecipient, selectionsMap, shippingPackagesMap] =
+      await Promise.all([
+        db.getStoreSetting(MELHOR_ENVIO_SENDER_KEY).catch(() => null),
+        db.getOrderShippingDetails(cleanCode),
+        loadJsonObjectSetting(ORDER_SHIPPING_SELECTIONS_KEY),
+        getNormalizedShippingPackagesMap(),
+      ]);
+
+    const { sender: fromParty, missingFields: senderMissing } =
+      validateSenderFields(storedSender);
+    const from = toMelhorEnvioParty(fromParty);
+    if (!from) {
+      const msg =
+        senderMissing.length > 0
+          ? `Complete e salve os dados do remetente no Painel Admin (faltando: ${senderMissing.join(', ')}).`
+          : 'Cadastre e salve os dados completos do remetente no Painel Admin.';
+      return recordError(400, msg, { senderMissing });
+    }
+
+    const savedSelection = selectionsMap[cleanCode] || null;
+    const service = Number(serviceIdOverride ?? savedSelection?.serviceId);
+    if (!Number.isInteger(service) || service <= 0) {
+      return recordError(
+        400,
+        'Este pedido ainda não tem um serviço de frete salvo. Clique em "Carregar opções de frete" e escolha a transportadora antes de enviar.'
+      );
+    }
+
+    const mergedToInput = {
+      name: toOverride?.name ?? savedRecipient?.name ?? order.firstName,
+      phone: toOverride?.phone ?? savedRecipient?.phone ?? '',
+      email: toOverride?.email ?? savedRecipient?.email ?? '',
+      document: toOverride?.document ?? savedRecipient?.document ?? '',
+      address: toOverride?.address ?? savedRecipient?.address ?? '',
+      number: toOverride?.number ?? savedRecipient?.number ?? '',
+      complement: toOverride?.complement ?? savedRecipient?.complement ?? '',
+      district: toOverride?.district ?? savedRecipient?.district ?? '',
+      city: toOverride?.city ?? savedRecipient?.city ?? '',
+      stateAbbr: toOverride?.stateAbbr ?? savedRecipient?.stateAbbr ?? '',
+      postalCode: toOverride?.postalCode ?? savedRecipient?.postalCode ?? '',
+    };
+    const toNormalized = normalizeSenderForStorage(mergedToInput);
+    const to = toMelhorEnvioParty(toNormalized);
+    if (!to) {
+      return recordError(
+        400,
+        'Complete os dados obrigatórios do destinatário do pedido (nome, CPF/CNPJ válido, e-mail, telefone com DDD, endereço, número, bairro, cidade, UF e CEP).'
+      );
+    }
+
+    const hasManualVolume =
+      volumeOverride?.width !== undefined &&
+      volumeOverride?.height !== undefined &&
+      volumeOverride?.length !== undefined &&
+      volumeOverride?.weight !== undefined;
+    const builtOrderPkg = buildPackageFromOrderItems(order.items, shippingPackagesMap);
+    if (!hasManualVolume && !builtOrderPkg.ok) {
+      return recordError(400, builtOrderPkg.error);
+    }
+    const orderPkg = builtOrderPkg.ok
+      ? builtOrderPkg.pkg
+      : { width: 0, height: 0, length: 0, weight: 0 };
+    const width = Number(volumeOverride?.width ?? orderPkg.width);
+    const height = Number(volumeOverride?.height ?? orderPkg.height);
+    const length = Number(volumeOverride?.length ?? orderPkg.length);
+    const weight = Number(volumeOverride?.weight ?? orderPkg.weight);
+    if (
+      !Number.isFinite(width) || width < 1 || width > 200 ||
+      !Number.isFinite(height) || height < 1 || height > 200 ||
+      !Number.isFinite(length) || length < 1 || length > 200 ||
+      !Number.isFinite(weight) || weight < 0.05 || weight > 100
+    ) {
+      return recordError(400, 'Dados do volume inválidos.');
+    }
+
+    const products = Array.isArray(order.items) && order.items.length > 0
+      ? order.items.map((it) => ({
+          name: sanitizeText(`${it.productName} (${it.label})`, 80),
+          quantity: Number.isInteger(Number(it.qty)) && Number(it.qty) > 0 ? Number(it.qty) : 1,
+          unitary_value: Number((Number(it.price) || 89.9).toFixed(2)),
+        }))
+      : [
+          {
+            name: 'Pedido CABIDE BOM',
+            quantity: 1,
+            unitary_value: Number((Number(order.total) || 89.9).toFixed(2)),
+          },
+        ];
+
+    const insuranceValue = Number(
+      products
+        .reduce((sum, p) => sum + p.quantity * p.unitary_value, 0)
+        .toFixed(2)
+    );
+    const payload = {
+      service,
+      from,
+      to,
+      products,
+      volumes: [{ height, width, length, weight }],
+      options: {
+        insurance_value: Math.max(1, insuranceValue),
+        receipt: false,
+        own_hand: false,
+        collect: false,
+        reverse: false,
+        non_commercial: true,
+      },
+    };
+
+    try {
+      const result = await callMelhorEnvioApi(
+        session,
+        '/api/v2/me/cart',
+        'POST',
+        payload
+      );
+      if (!result.ok || !result.data?.id) {
+        const apiError = extractMelhorEnvioError(
+          result.data,
+          'Não foi possível adicionar o envio ao carrinho do Melhor Envio.'
+        );
+        return recordError(
+          result.status >= 400 && result.status < 500 ? result.status : 500,
+          apiError,
+          { responseBody: sanitizeMelhorEnvioDataForLog(result.data) }
+        );
+      }
+
+      const createdId = String(result.data.id);
+      const protocol = sanitizeText(result.data.protocol, 60);
+      const status = sanitizeText(result.data.status, 40) || 'cart';
+      await upsertShipmentRecord(createdId, {
+        orderCode: cleanCode,
+        protocol,
+        service,
+        company: savedSelection?.company || '',
+        serviceName: savedSelection?.name || '',
+        deliveryTime: savedSelection?.deliveryTime ?? null,
+        status,
+        price: result.data.price ?? savedSelection?.price ?? null,
+      });
+      await saveOrderMeCartState(cleanCode, {
+        status: 'cart',
+        shipmentId: createdId,
+        protocol,
+        error: null,
+        trigger,
+      });
+      console.log(
+        '[MELHOR_ENVIO_CART_CREATED]',
+        JSON.stringify({ orderCode: cleanCode, shipmentId: createdId, protocol, service, trigger })
+      );
+      return {
+        ok: true,
+        alreadyExists: false,
+        order: {
+          id: createdId,
+          protocol,
+          status,
+          price: result.data.price ?? savedSelection?.price ?? null,
+        },
+      };
+    } catch (err) {
+      return recordError(
+        500,
+        'Erro de comunicação ao adicionar o envio ao carrinho do Melhor Envio.',
+        { exception: err?.message || 'failed' }
+      );
+    }
+  }
+
+  async function cancelMelhorEnvioShipmentForOrder(orderCode, { onlyCart = false } = {}) {
+    const cleanCode = normalizeOrderCode(orderCode);
+    if (!cleanCode) return { attempted: false, ok: true, error: null };
+    const items = await readShipmentHistory();
+    const active = items.find(
+      (sh) =>
+        sh?.orderCode === cleanCode &&
+        ACTIVE_ME_SHIPMENT_STATUSES.has(String(sh?.status || '').toLowerCase())
+    );
+    if (!active || !isValidOrderUuid(String(active.id || ''))) {
+      return { attempted: false, ok: true, error: null };
+    }
+
+    const st = String(active.status || '').toLowerCase();
+    const isCartOnly = st === 'cart' || st === 'pending';
+    if (onlyCart && !isCartOnly) {
+      return { attempted: false, ok: true, error: null };
+    }
+
+    const session = await resolveActiveMelhorEnvioSession(null);
+    if (!session) {
+      return {
+        attempted: true,
+        ok: false,
+        error: 'Conta do Melhor Envio desconectada — cancele o envio manualmente no Melhor Envio.',
+      };
+    }
+
+    const shipmentId = String(active.id);
+    try {
+      let result;
+      if (isCartOnly) {
+        result = await callMelhorEnvioApi(
+          session,
+          `/api/v2/me/cart/${shipmentId}`,
+          'DELETE'
+        );
+      } else {
+        result = await callMelhorEnvioApi(
+          session,
+          '/api/v2/me/shipment/cancel',
+          'POST',
+          {
+            order: {
+              id: shipmentId,
+              reason_id: '2',
+              description: 'Pedido cancelado pelo cliente CABIDE BOM',
+            },
+          }
+        );
+      }
+      if (!result.ok) {
+        const msg = extractMelhorEnvioError(
+          result.data,
+          'Não foi possível cancelar o envio no Melhor Envio.'
+        );
+        console.error(
+          '[MELHOR_ENVIO_CANCEL_ERROR]',
+          JSON.stringify({
+            orderCode: cleanCode,
+            shipmentId,
+            status: result.status,
+            isCartOnly,
+            responseBody: sanitizeMelhorEnvioDataForLog(result.data),
+          })
+        );
+        return { attempted: true, ok: false, error: msg };
+      }
+
+      if (!isCartOnly && result.data?.[shipmentId]?.canceled === false) {
+        return {
+          attempted: true,
+          ok: false,
+          error: 'O Melhor Envio não permitiu cancelar esta etiqueta automaticamente.',
+        };
+      }
+
+      await upsertShipmentRecord(shipmentId, {
+        status: 'cancelled',
+        cancelledAt: new Date().toISOString(),
+      });
+      await saveOrderMeCartState(cleanCode, {
+        status: 'cancelled',
+        shipmentId,
+        error: null,
+        trigger: 'order_cancelled',
+      });
+      return { attempted: true, ok: true, error: null };
+    } catch (err) {
+      const msg = 'Erro de comunicação ao cancelar o envio no Melhor Envio.';
+      console.error(
+        '[MELHOR_ENVIO_CANCEL_ERROR]',
+        JSON.stringify({ orderCode: cleanCode, shipmentId, exception: err?.message || 'failed' })
+      );
+      return { attempted: true, ok: false, error: msg };
+    }
+  }
+
+  onOrderPaidMelhorEnvioHook = (orderCode) =>
+    sendOrderToMelhorEnvioCart(orderCode, { trigger: 'cora_paid' });
+
+  app.post('/api/admin/orders/:code/melhorenvio-quotes', requireAdmin, writeRateLimiter, async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const code = normalizeOrderCode(req.params.code);
+    if (!code) {
+      res.status(400).json({ error: 'Código de pedido inválido.' });
+      return;
+    }
+    try {
+      const session = await resolveActiveMelhorEnvioSession(req);
+      if (!session) {
+        res.status(401).json({
+          error: 'Conecte sua conta do Melhor Envio no Painel Administrativo primeiro.',
+        });
+        return;
+      }
+      const [order, savedRecipient, storedSender, shippingPackagesMap] =
+        await Promise.all([
+          db.findOrderByCode(code),
+          db.getOrderShippingDetails(code),
+          db.getStoreSetting(MELHOR_ENVIO_SENDER_KEY).catch(() => null),
+          getNormalizedShippingPackagesMap(),
+        ]);
+      if (!order) {
+        res.status(404).json({ error: 'Pedido não encontrado.' });
+        return;
+      }
+      const fromCep = normalizeCep(normalizeSenderInputObject(storedSender).postalCode);
+      const toCep = normalizeCep(savedRecipient?.postalCode);
+      if (!fromCep) {
+        res.status(400).json({ error: 'CEP de origem não configurado no Painel Admin.' });
+        return;
+      }
+      if (!toCep) {
+        res.status(400).json({ error: 'Este pedido não possui CEP de destino salvo.' });
+        return;
+      }
+      const built = buildPackageFromOrderItems(order.items, shippingPackagesMap);
+      if (!built.ok) {
+        res.status(400).json({ error: built.error });
+        return;
+      }
+      const { width, height, length, weight, insuranceValue, quantity } = built.pkg;
+      const result = await callMelhorEnvioApi(
+        session,
+        '/api/v2/me/shipment/calculate',
+        'POST',
+        {
+          from: { postal_code: fromCep },
+          to: { postal_code: toCep },
+          products: [
+            {
+              id: 'cabidebom-kit',
+              width,
+              height,
+              length,
+              weight,
+              insurance_value: Number(insuranceValue.toFixed(2)),
+              quantity,
+            },
+          ],
+        }
+      );
+      const rawQuotes = result.ok ? extractMelhorEnvioQuotesList(result.data) : null;
+      if (!result.ok || !rawQuotes) {
+        const apiMsg = extractMelhorEnvioError(
+          result.data,
+          'Não foi possível carregar as opções de frete do Melhor Envio.'
+        );
+        console.error(
+          '[MELHOR_ENVIO_ADMIN_QUOTE_ERROR]',
+          JSON.stringify({
+            orderCode: code,
+            status: result.status,
+            responseBody: sanitizeMelhorEnvioDataForLog(result.data),
+          })
+        );
+        res.status(result.status >= 400 && result.status < 500 ? result.status : 500).json({
+          error: apiMsg,
+        });
+        return;
+      }
+      const quotes = rawQuotes
+        .filter((q) => !q?.error && Number(q?.id) > 0)
+        .map((q) => ({
+          id: Number(q.id),
+          name: sanitizeText(q?.name, 60),
+          company: sanitizeText(q?.company?.name, 60),
+          price: q?.custom_price ?? q?.price ?? null,
+          deliveryTime: Number(q?.custom_delivery_time ?? q?.delivery_time) || null,
+        }));
+      res.json({ quotes, package: { width, height, length, weight, insuranceValue } });
+    } catch (err) {
+      console.error('Admin order quotes error:', err?.message || err);
+      res.status(500).json({ error: 'Erro ao consultar opções de frete.' });
+    }
+  });
+
+  app.post('/api/admin/orders/:code/send-melhorenvio', requireAdmin, writeRateLimiter, async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const code = normalizeOrderCode(req.params.code);
+    if (!code) {
+      res.status(400).json({ error: 'Código de pedido inválido.' });
+      return;
+    }
+    const serviceIdOverride =
+      req.body?.serviceId !== undefined && req.body?.serviceId !== null && req.body?.serviceId !== ''
+        ? Number(req.body.serviceId)
+        : null;
+    if (serviceIdOverride !== null) {
+      if (!Number.isInteger(serviceIdOverride) || serviceIdOverride <= 0) {
+        res.status(400).json({ error: 'Escolha um serviço de frete válido.' });
+        return;
+      }
+      // Persist admin-chosen service for orders placed before automatic saving existed
+      try {
+        const selections = await loadJsonObjectSetting(ORDER_SHIPPING_SELECTIONS_KEY);
+        const selObj = sanitizeShippingServiceSelection({
+          id: serviceIdOverride,
+          company: req.body?.company || '',
+          name: req.body?.name || '',
+          price: req.body?.price,
+          deliveryTime: req.body?.deliveryTime,
+        });
+        if (selObj) {
+          selections[code] = { ...selObj, savedAt: new Date().toISOString() };
+          await db.setStoreSetting(ORDER_SHIPPING_SELECTIONS_KEY, selections);
+        }
+      } catch (err) {
+        console.error('Failed to persist chosen shipping service:', err?.message || err);
+      }
+    }
+
+    const result = await sendOrderToMelhorEnvioCart(code, {
+      req,
+      serviceIdOverride,
+      trigger: 'admin_manual',
+    });
+    if (!result.ok) {
+      res.status(result.status >= 400 && result.status < 500 ? result.status : 500).json({
+        error: result.error,
+      });
+      return;
+    }
+    auditAdminAction('melhorenvio_admin_send_cart', req, `order=${code}`);
+    res.status(result.alreadyExists ? 200 : 201).json({
+      ok: true,
+      alreadyExists: Boolean(result.alreadyExists),
+      order: result.order,
+      message: result.alreadyExists
+        ? 'Este pedido já está no carrinho do Melhor Envio.'
+        : 'Pedido enviado para o carrinho do Melhor Envio com sucesso! Nenhuma etiqueta foi comprada.',
+    });
+  });
+
+
   // Public status: strictly returns availability boolean (zero internal flags, sender data, origin CEP, or tokens)
   app.get('/api/melhorenvio/status', async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
@@ -6281,42 +7010,6 @@ async function startServer() {
   // Admin-only label creation: ALWAYS uses server-stored sender + real order data
   app.post('/api/melhorenvio/cart', requireAdmin, writeRateLimiter, async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
-    const session = await resolveActiveMelhorEnvioSession(req);
-    if (!session) {
-      res.status(401).json({
-        error: 'Conecte sua conta do Melhor Envio no Painel Administrativo primeiro.',
-      });
-      return;
-    }
-
-    const service = Number(req.body?.service);
-    if (!Number.isInteger(service) || service <= 0) {
-      res.status(400).json({ error: 'Escolha um serviço de frete válido na cotação.' });
-      return;
-    }
-
-    let storedSender = null;
-    try {
-      storedSender = await db.getStoreSetting(MELHOR_ENVIO_SENDER_KEY);
-    } catch (err) {
-      console.error('Failed to read saved sender:', err?.message || err);
-    }
-    const { sender: fromParty, missingFields: senderMissing } =
-      validateSenderFields(storedSender);
-    const from = toMelhorEnvioParty(fromParty);
-    if (!from) {
-      console.error(
-        `[MELHOR_ENVIO_CART_ERROR] Dados do remetente (from) incompletos para pedido ${orderCode}: ${senderMissing.join(', ')}`
-      );
-      res.status(400).json({
-        error:
-          senderMissing.length > 0
-            ? `Complete e salve os dados do remetente no Painel Administrativo antes de gerar etiquetas (faltando: ${senderMissing.join(', ')}).`
-            : 'Cadastre e salve os dados completos do remetente no Painel Administrativo antes de gerar etiquetas.',
-      });
-      return;
-    }
-
     const orderCode = normalizeOrderCode(req.body?.orderCode);
     if (!orderCode) {
       res.status(400).json({
@@ -6324,165 +7017,33 @@ async function startServer() {
       });
       return;
     }
-
-    let order = null;
-    let savedRecipient = null;
-    try {
-      order = await db.findOrderByCode(orderCode);
-      if (!order) {
-        res.status(404).json({ error: 'Pedido não encontrado.' });
-        return;
-      }
-      const orderStatus = String(order.status || 'awaiting_payment');
-      if (orderStatus !== 'paid' && orderStatus !== 'delivered') {
-        res.status(409).json({
-          error:
-            'Pagamento não confirmado. A etiqueta do Melhor Envio só é liberada após a confirmação bancária real do Pix na Cora.',
-        });
-        return;
-      }
-      savedRecipient = await db.getOrderShippingDetails(orderCode);
-    } catch (err) {
-      console.error('Failed to load order for label:', err?.message || err);
-      res.status(500).json({ error: 'Não foi possível carregar os dados do pedido.' });
+    const service = Number(req.body?.service);
+    if (!Number.isInteger(service) || service <= 0) {
+      res.status(400).json({ error: 'Escolha um serviço de frete válido na cotação.' });
       return;
     }
-
-    const mergedToInput = {
-      name: req.body?.to?.name ?? savedRecipient?.name ?? order.firstName,
-      phone: req.body?.to?.phone ?? savedRecipient?.phone ?? '',
-      email: req.body?.to?.email ?? savedRecipient?.email ?? '',
-      document: req.body?.to?.document ?? savedRecipient?.document ?? '',
-      address: req.body?.to?.address ?? savedRecipient?.address ?? '',
-      number: req.body?.to?.number ?? savedRecipient?.number ?? '',
-      complement: req.body?.to?.complement ?? savedRecipient?.complement ?? '',
-      district: req.body?.to?.district ?? savedRecipient?.district ?? '',
-      city: req.body?.to?.city ?? savedRecipient?.city ?? '',
-      stateAbbr: req.body?.to?.stateAbbr ?? savedRecipient?.stateAbbr ?? '',
-      postalCode: req.body?.to?.postalCode ?? savedRecipient?.postalCode ?? '',
-    };
-    const toNormalized = normalizeSenderForStorage(mergedToInput);
-    const to = toMelhorEnvioParty(toNormalized);
-    if (!to) {
-      res.status(400).json({
-        error:
-          'Complete os dados obrigatórios do destinatário do pedido (nome, CPF/CNPJ válido, e-mail, telefone com DDD, endereço, número, bairro, cidade, UF e CEP).',
-      });
-      return;
-    }
-
-    const shippingPackagesMap = await getNormalizedShippingPackagesMap();
     const hasManualVolume =
       req.body?.volume?.width !== undefined &&
       req.body?.volume?.height !== undefined &&
       req.body?.volume?.length !== undefined &&
       req.body?.volume?.weight !== undefined;
-    const builtOrderPkg = buildPackageFromOrderItems(order.items, shippingPackagesMap);
-    if (!hasManualVolume && !builtOrderPkg.ok) {
-      res.status(400).json({ error: builtOrderPkg.error });
+    const result = await sendOrderToMelhorEnvioCart(orderCode, {
+      req,
+      serviceIdOverride: service,
+      toOverride: req.body?.to || null,
+      volumeOverride: hasManualVolume ? req.body.volume : null,
+      trigger: 'admin_tab',
+    });
+    if (!result.ok) {
+      res.status(result.status >= 400 && result.status < 500 ? result.status : 500).json({
+        error: result.error,
+      });
       return;
     }
-    const orderPkg = builtOrderPkg.ok
-      ? builtOrderPkg.pkg
-      : { width: 0, height: 0, length: 0, weight: 0 };
-    const width = Number(req.body?.volume?.width ?? orderPkg.width);
-    const height = Number(req.body?.volume?.height ?? orderPkg.height);
-    const length = Number(req.body?.volume?.length ?? orderPkg.length);
-    const weight = Number(req.body?.volume?.weight ?? orderPkg.weight);
-    const products = Array.isArray(order.items) && order.items.length > 0
-      ? order.items.map((it) => ({
-          name: sanitizeText(`${it.productName} (${it.label})`, 80),
-          quantity: Number.isInteger(Number(it.qty)) && Number(it.qty) > 0 ? Number(it.qty) : 1,
-          unitary_value: Number((Number(it.price) || 89.9).toFixed(2)),
-        }))
-      : [
-          {
-            name: 'Pedido CABIDE BOM',
-            quantity: 1,
-            unitary_value: Number((Number(order.total) || 89.9).toFixed(2)),
-          },
-        ];
-
-    if (
-      !Number.isFinite(width) || width < 1 || width > 200 ||
-      !Number.isFinite(height) || height < 1 || height > 200 ||
-      !Number.isFinite(length) || length < 1 || length > 200 ||
-      !Number.isFinite(weight) || weight < 0.05 || weight > 100
-    ) {
-      res.status(400).json({ error: 'Dados do volume inválidos.' });
-      return;
-    }
-
-    const insuranceValue = Number(
-      products
-        .reduce((sum, p) => sum + p.quantity * p.unitary_value, 0)
-        .toFixed(2)
-    );
-    const payload = {
-      service,
-      from,
-      to,
-      products,
-      volumes: [
-        {
-          height,
-          width,
-          length,
-          weight,
-        },
-      ],
-      options: {
-        insurance_value: Math.max(1, insuranceValue),
-        receipt: false,
-        own_hand: false,
-        collect: false,
-        reverse: false,
-        non_commercial: true,
-      },
-    };
-
-    try {
-      const result = await callMelhorEnvioApi(
-        session,
-        '/api/v2/me/cart',
-        'POST',
-        payload
-      );
-      if (!result.ok || !result.data?.id) {
-        res.status(result.status >= 400 && result.status < 500 ? result.status : 500).json({
-          error: extractMelhorEnvioError(
-            result.data,
-            'Não foi possível adicionar o envio ao carrinho do Melhor Envio.'
-          ),
-        });
-        return;
-      }
-
-      const createdId = String(result.data.id);
-      const protocol = sanitizeText(result.data.protocol, 60);
-      const status = sanitizeText(result.data.status, 40) || 'cart';
-      await upsertShipmentRecord(createdId, {
-        orderCode,
-        protocol,
-        service,
-        status,
-        price: result.data.price ?? null,
-      });
-      auditAdminAction('melhorenvio_cart_created', req, `order=${orderCode}`);
-      res.status(201).json({
-        order: {
-          id: createdId,
-          protocol,
-          status,
-          price: result.data.price ?? null,
-        },
-      });
-    } catch (err) {
-      console.error('Melhor Envio cart error:', err?.message || 'failed');
-      res.status(500).json({
-        error: 'Erro de comunicação ao adicionar o envio ao carrinho.',
-      });
-    }
+    auditAdminAction('melhorenvio_cart_created', req, `order=${orderCode}`);
+    res.status(result.alreadyExists ? 200 : 201).json({
+      order: result.order,
+    });
   });
 
   app.post('/api/melhorenvio/checkout', requireAdmin, writeRateLimiter, async (req, res) => {
@@ -6564,11 +7125,76 @@ async function startServer() {
         });
         return;
       }
-      await upsertShipmentRecord(orderId, { status: 'generated' });
+      // Fetch tracking code from Melhor Envio order details (read-only) and sync order status to "shipped"
+      let trackingCode = sanitizeTrackingCode(orderInfo?.tracking || orderInfo?.self_tracking || '');
+      let trackingUrl = sanitizeTrackingUrl(orderInfo?.tracking_url || '');
+      try {
+        const detailsRes = await callMelhorEnvioApi(
+          session,
+          `/api/v2/me/orders/${orderId}`,
+          'GET'
+        );
+        if (detailsRes.ok && detailsRes.data && typeof detailsRes.data === 'object') {
+          trackingCode =
+            trackingCode ||
+            sanitizeTrackingCode(
+              detailsRes.data.tracking || detailsRes.data.self_tracking || ''
+            );
+          trackingUrl =
+            trackingUrl ||
+            sanitizeTrackingUrl(detailsRes.data.tracking_url || '');
+        }
+      } catch (trackErr) {
+        console.error(
+          '[MELHOR_ENVIO_TRACKING_FETCH_ERROR]',
+          JSON.stringify({ shipmentId: orderId, message: trackErr?.message || 'failed' })
+        );
+      }
+
+      const updatedShipment = await upsertShipmentRecord(orderId, {
+        status: 'generated',
+        ...(trackingCode ? { tracking: trackingCode } : {}),
+        ...(trackingUrl ? { trackingUrl } : {}),
+      });
+      const linkedOrderCode = normalizeOrderCode(updatedShipment?.orderCode);
+      if (linkedOrderCode) {
+        const nowIso = new Date().toISOString();
+        const [fulfillmentMap, shippedFlagsMap] = await Promise.all([
+          loadJsonObjectSetting(ORDER_FULFILLMENT_KEY),
+          loadJsonObjectSetting(ORDER_SHIPPED_FLAGS_KEY),
+        ]);
+        const prevFulfillment = fulfillmentMap[linkedOrderCode] || {};
+        fulfillmentMap[linkedOrderCode] = {
+          ...prevFulfillment,
+          stage: 'shipped',
+          shippedAt: prevFulfillment.shippedAt || nowIso,
+          trackingCode: trackingCode || prevFulfillment.trackingCode || null,
+          trackingUrl: trackingUrl || prevFulfillment.trackingUrl || null,
+          updatedAt: nowIso,
+        };
+        shippedFlagsMap[linkedOrderCode] = {
+          shipped: true,
+          shippedAt: shippedFlagsMap[linkedOrderCode]?.shippedAt || nowIso,
+        };
+        await Promise.all([
+          db.setStoreSetting(ORDER_FULFILLMENT_KEY, fulfillmentMap),
+          db.setStoreSetting(ORDER_SHIPPED_FLAGS_KEY, shippedFlagsMap),
+        ]);
+        await saveOrderMeCartState(linkedOrderCode, {
+          status: 'generated',
+          shipmentId: orderId,
+          protocol: updatedShipment?.protocol || null,
+          error: null,
+          trigger: 'label_generated',
+        });
+      }
+
       auditAdminAction('melhorenvio_generate', req, `shipment=${orderId}`);
       res.json({
         ok: true,
         orderId,
+        trackingCode: trackingCode || null,
+        trackingUrl: trackingUrl || null,
         message: sanitizeText(orderInfo?.message, 180) || 'Etiqueta gerada com sucesso.',
       });
     } catch (err) {

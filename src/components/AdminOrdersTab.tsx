@@ -8,6 +8,24 @@ type UnifiedOrderStatus =
   | 'delivered'
   | 'cancelled';
 
+type MeCartStatus = 'not_sent' | 'cart' | 'generated' | 'cancelled' | 'error';
+
+interface ShippingServiceOption {
+  id: number;
+  name: string;
+  company: string;
+  price: number | string | null;
+  deliveryTime: number | null;
+}
+
+interface SavedShippingSelection {
+  serviceId: number;
+  company: string;
+  name: string;
+  price: number | null;
+  deliveryTime: number | null;
+}
+
 interface AdminOrderTrackingRow {
   orderCode: string;
   firstName: string;
@@ -24,6 +42,12 @@ interface AdminOrderTrackingRow {
   needsManualRefund: boolean;
   cancellationStatus: string | null;
   itemCount: number;
+  selectedShipping: SavedShippingSelection | null;
+  meCartStatus: MeCartStatus;
+  meCartLabel: string;
+  meCartError: string | null;
+  meShipmentId: string | null;
+  meProtocol: string | null;
 }
 
 interface AdminOrdersTabProps {
@@ -39,7 +63,7 @@ const STATUS_OPTIONS: { value: UnifiedOrderStatus; label: string }[] = [
   { value: 'cancelled', label: 'Cancelado' },
 ];
 
-const formatBRL = (value: number) =>
+const formatBRL = (value: number | string | null | undefined) =>
   Number(value || 0).toLocaleString('pt-BR', {
     style: 'currency',
     currency: 'BRL',
@@ -68,10 +92,20 @@ const getStatusBadgeClass = (status: UnifiedOrderStatus) => {
   return 'status-tag';
 };
 
+const getMeCartBadgeClass = (status: MeCartStatus) => {
+  if (status === 'cart' || status === 'generated') return 'status-tag is-ok';
+  if (status === 'error') return 'status-tag is-warn';
+  return 'status-tag';
+};
+
 export default function AdminOrdersTab({ authHeaders }: AdminOrdersTabProps) {
   const [orders, setOrders] = useState<AdminOrderTrackingRow[]>([]);
   const [loading, setLoading] = useState(false);
   const [savingCode, setSavingCode] = useState<string | null>(null);
+  const [sendingMeCode, setSendingMeCode] = useState<string | null>(null);
+  const [loadingQuotesCode, setLoadingQuotesCode] = useState<string | null>(null);
+  const [quotesByOrder, setQuotesByOrder] = useState<Record<string, ShippingServiceOption[]>>({});
+  const [chosenServiceByOrder, setChosenServiceByOrder] = useState<Record<string, number>>({});
   const [errorMsg, setErrorMsg] = useState('');
   const [successMsg, setSuccessMsg] = useState('');
   const [drafts, setDrafts] = useState<
@@ -172,14 +206,112 @@ export default function AdminOrdersTab({ authHeaders }: AdminOrdersTabProps) {
     }
   };
 
+  const handleLoadQuotes = async (orderCode: string) => {
+    setLoadingQuotesCode(orderCode);
+    setErrorMsg('');
+    setSuccessMsg('');
+    try {
+      const res = await fetch(
+        `/api/admin/orders/${encodeURIComponent(orderCode)}/melhorenvio-quotes`,
+        {
+          method: 'POST',
+          credentials: 'include',
+          headers: {
+            'Content-Type': 'application/json',
+            ...authHeaders(),
+          },
+        }
+      );
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setErrorMsg(
+          data?.error || 'Não foi possível carregar as opções de frete do Melhor Envio.'
+        );
+        return;
+      }
+      const quotes = Array.isArray(data?.quotes)
+        ? (data.quotes as ShippingServiceOption[])
+        : [];
+      setQuotesByOrder((prev) => ({ ...prev, [orderCode]: quotes }));
+      if (quotes.length > 0) {
+        setChosenServiceByOrder((prev) => ({
+          ...prev,
+          [orderCode]: prev[orderCode] || quotes[0].id,
+        }));
+      } else {
+        setErrorMsg(`Nenhuma opção de frete retornada para o pedido #${orderCode}.`);
+      }
+    } catch {
+      setErrorMsg('Erro de conexão ao consultar fretes no Melhor Envio.');
+    } finally {
+      setLoadingQuotesCode(null);
+    }
+  };
+
+  const handleSendToMelhorEnvio = async (ord: AdminOrderTrackingRow) => {
+    const orderCode = ord.orderCode;
+    const orderQuotes = quotesByOrder[orderCode] || [];
+    const chosenId = chosenServiceByOrder[orderCode];
+    const chosenQuote = orderQuotes.find((q) => q.id === chosenId) || null;
+
+    setSendingMeCode(orderCode);
+    setErrorMsg('');
+    setSuccessMsg('');
+    try {
+      const bodyPayload = chosenQuote
+        ? {
+            serviceId: chosenQuote.id,
+            company: chosenQuote.company,
+            name: chosenQuote.name,
+            price: Number(chosenQuote.price) || null,
+            deliveryTime: chosenQuote.deliveryTime,
+          }
+        : ord.selectedShipping?.serviceId
+        ? { serviceId: ord.selectedShipping.serviceId }
+        : {};
+
+      const res = await fetch(
+        `/api/admin/orders/${encodeURIComponent(orderCode)}/send-melhorenvio`,
+        {
+          method: 'POST',
+          credentials: 'include',
+          headers: {
+            'Content-Type': 'application/json',
+            ...authHeaders(),
+          },
+          body: JSON.stringify(bodyPayload),
+        }
+      );
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setErrorMsg(
+          data?.error || 'Não foi possível enviar o pedido para o Melhor Envio.'
+        );
+        await loadOrders();
+        return;
+      }
+      setSuccessMsg(
+        data?.message ||
+          `Pedido #${orderCode} enviado para o carrinho do Melhor Envio! Nenhuma etiqueta foi comprada.`
+      );
+      await loadOrders();
+    } catch {
+      setErrorMsg('Erro de conexão ao enviar pedido para o Melhor Envio.');
+    } finally {
+      setSendingMeCode(null);
+    }
+  };
+
   return (
     <div className="admin-summary-wrap">
       <div className="admin-detail-head">
         <div>
           <h3 className="me-section-title">Pedidos e rastreio</h3>
           <p className="me-helper">
-            O status escolhido aqui e o código/link de rastreio aparecem na hora
-            para o cliente em <strong>Meus pedidos</strong>.
+            Pedidos pagos são enviados automaticamente para o{' '}
+            <strong>carrinho do Melhor Envio</strong> (sem comprar etiqueta). Você
+            também pode enviar manualmente abaixo, e o status/rastreio aparece em{' '}
+            <strong>Meus pedidos</strong>.
           </p>
         </div>
         <button
@@ -217,6 +349,16 @@ export default function AdminOrdersTab({ authHeaders }: AdminOrdersTabProps) {
               draft.status !== ord.status ||
               draft.trackingCode.trim() !== (ord.trackingCode || '').trim() ||
               draft.trackingUrl.trim() !== (ord.trackingUrl || '').trim();
+            const isPaidOrDelivered =
+              ord.dbStatus === 'paid' || ord.dbStatus === 'delivered';
+            const canSendToMe =
+              isPaidOrDelivered &&
+              ord.status !== 'cancelled' &&
+              ord.meCartStatus !== 'cart' &&
+              ord.meCartStatus !== 'generated';
+            const orderQuotes = quotesByOrder[ord.orderCode] || [];
+            const needsServiceChoice =
+              canSendToMe && !ord.selectedShipping?.serviceId;
 
             return (
               <article key={ord.orderCode} className="order-card admin-order-edit-card">
@@ -239,6 +381,98 @@ export default function AdminOrdersTab({ authHeaders }: AdminOrdersTabProps) {
                   <p className="cancel-admin-alert">
                     Atenção: cliente solicitou cancelamento de pedido pago (reembolso manual).
                   </p>
+                )}
+
+                {isPaidOrDelivered && ord.status !== 'cancelled' && (
+                  <div className="admin-order-me-box">
+                    <div className="admin-order-me-head">
+                      <span className="me-helper">
+                        <strong>Melhor Envio:</strong>
+                        {ord.selectedShipping?.serviceId
+                          ? ` ${ord.selectedShipping.company || ''} ${ord.selectedShipping.name || ''}${
+                              ord.selectedShipping.price !== null
+                                ? ` · ${formatBRL(ord.selectedShipping.price)}`
+                                : ''
+                            }${
+                              ord.selectedShipping.deliveryTime
+                                ? ` (${ord.selectedShipping.deliveryTime} dias úteis)`
+                                : ''
+                            }`
+                          : ' serviço de frete ainda não salvo'}
+                      </span>
+                      <span className={getMeCartBadgeClass(ord.meCartStatus)}>
+                        {ord.meCartLabel}
+                      </span>
+                    </div>
+
+                    {ord.meProtocol && (
+                      <p className="me-helper tabular">
+                        Protocolo no Melhor Envio: <strong>{ord.meProtocol}</strong>
+                      </p>
+                    )}
+
+                    {ord.meCartStatus === 'error' && ord.meCartError && (
+                      <p className="checkout-error" role="alert">
+                        Erro ao enviar para o Melhor Envio: {ord.meCartError}
+                      </p>
+                    )}
+
+                    {canSendToMe && (
+                      <div className="admin-order-me-actions">
+                        {needsServiceChoice && orderQuotes.length > 0 && (
+                          <select
+                            className="field-input"
+                            aria-label={`Escolher frete para o pedido #${ord.orderCode}`}
+                            value={chosenServiceByOrder[ord.orderCode] || ''}
+                            onChange={(e) =>
+                              setChosenServiceByOrder((prev) => ({
+                                ...prev,
+                                [ord.orderCode]: Number(e.target.value),
+                              }))
+                            }
+                          >
+                            {orderQuotes.map((q) => (
+                              <option key={q.id} value={q.id}>
+                                {q.company} {q.name} — {formatBRL(q.price)}
+                                {q.deliveryTime ? ` (${q.deliveryTime} dias úteis)` : ''}
+                              </option>
+                            ))}
+                          </select>
+                        )}
+
+                        <div className="admin-toolbar-actions">
+                          {needsServiceChoice && (
+                            <button
+                              type="button"
+                              className="btn btn-ghost me-compact-btn"
+                              disabled={loadingQuotesCode === ord.orderCode}
+                              onClick={() => void handleLoadQuotes(ord.orderCode)}
+                            >
+                              {loadingQuotesCode === ord.orderCode
+                                ? 'Buscando fretes...'
+                                : orderQuotes.length > 0
+                                ? 'Atualizar opções de frete'
+                                : 'Carregar opções de frete'}
+                            </button>
+                          )}
+
+                          <button
+                            type="button"
+                            className="btn btn-primary me-compact-btn"
+                            disabled={
+                              sendingMeCode === ord.orderCode ||
+                              (needsServiceChoice && !chosenServiceByOrder[ord.orderCode])
+                            }
+                            onClick={() => void handleSendToMelhorEnvio(ord)}
+                          >
+                            {sendingMeCode === ord.orderCode
+                              ? 'Enviando...'
+                              : 'Enviar para o Melhor Envio'}
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
                 )}
 
                 <div className="admin-order-controls">

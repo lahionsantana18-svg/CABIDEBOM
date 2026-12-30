@@ -401,6 +401,15 @@ export default function BagDrawer({
             stateAbbr,
             postalCode: cleanCep,
           },
+          shippingService: selectedQuote
+            ? {
+                id: selectedQuote.id,
+                company: selectedQuote.company,
+                name: selectedQuote.name,
+                price: selectedQuote.price,
+                deliveryTime: selectedQuote.deliveryTime,
+              }
+            : null,
         }),
       });
       const data = await res.json().catch(() => ({}));

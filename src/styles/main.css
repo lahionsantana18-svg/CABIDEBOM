@@ -5682,6 +5682,29 @@ a {
   }
 }
 
+.admin-order-me-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+}
+
+.admin-order-me-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.admin-order-me-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
 
 @media (prefers-reduced-motion: reduce) {
   html {
