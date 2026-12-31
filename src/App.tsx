@@ -255,28 +255,17 @@ const PRODUCTS: ProductDef[] = [
 
 const FLASH_DEALS: FlashDeal[] = [
   {
-    productId: 'veludo',
-    kitId: 'veludo-20',
-    name: 'Cabide de Veludo Preto',
+    productId: 'plastico',
+    kitId: 'plastico-20',
+    name: 'Cabide de Plástico Preto',
     kitLabel: 'Kit 20 unidades',
-    image: '/assets/cabide/cabide-hero.png',
-    oldPrice: 119.9,
-    price: 89.9,
-    discountPct: 25,
-    soldPct: 82,
-    statusLabel: 'Restam poucos kits',
-  },
-  {
-    productId: 'madeira',
-    kitId: 'madeira-12',
-    name: 'Cabide de Madeira Natural',
-    kitLabel: 'Kit 12 unidades',
-    image: '/assets/cabide/cabide-madeira.png',
-    oldPrice: 129.9,
-    price: 99.9,
-    discountPct: 23,
-    soldPct: 68,
-    statusLabel: 'Vendendo rápido',
+    image: '/assets/cabide/cabide-plastico.png',
+    price: 29.9,
+    oldPrice: null,
+    discountPct: 0,
+    description: 'Leve e prático, para roupas leves.',
+    unitNote: 'Menos de R$ 1,50 cada',
+    stackLayers: 3,
   },
 ];
 
@@ -1046,26 +1035,7 @@ export default function App() {
     Boolean(flashSale.enabled) &&
     (!Number.isFinite(flashEndsMs) || flashEndsMs > flashNowMs);
 
-  const liveFlashDeals: FlashDeal[] = isFlashSaleActive
-    ? FLASH_DEALS.map((base) => {
-        const offerPrice =
-          base.productId === 'veludo'
-            ? flashSale.veludoPrice
-            : flashSale.madeiraPrice;
-        const oldPrice =
-          base.productId === 'veludo'
-            ? flashSale.veludoNormalPrice
-            : flashSale.madeiraNormalPrice;
-        const discountPct =
-          oldPrice > 0 ? Math.max(0, Math.round((1 - offerPrice / oldPrice) * 100)) : 0;
-        return {
-          ...base,
-          oldPrice,
-          price: offerPrice,
-          discountPct,
-        };
-      })
-    : [];
+  const liveFlashDeals: FlashDeal[] = isFlashSaleActive ? FLASH_DEALS : [];
 
   const getEffectiveKitPrice = (productId: ProductId, kit: KitOption): number => {
     if (productId === 'veludo' && kit.id === 'veludo-20') {
@@ -2353,16 +2323,19 @@ export default function App() {
                       <span className="order-price">
                         {formatBRL(effectiveSelectedKitPrice * configQty)}
                       </span>
-                      {activeFlash && (
-                        <>
-                          <span className="flash-old-inline">
-                            {formatBRL(activeFlash.oldPrice * configQty)}
-                          </span>
-                          <span className="flash-label-inline">
-                            Oferta Relâmpago · -{activeFlash.discountPct}%
-                          </span>
-                        </>
-                      )}
+                      {activeFlash &&
+                        typeof activeFlash.oldPrice === 'number' &&
+                        activeFlash.oldPrice > activeFlash.price &&
+                        (activeFlash.discountPct ?? 0) > 0 && (
+                          <>
+                            <span className="flash-old-inline">
+                              {formatBRL(activeFlash.oldPrice * configQty)}
+                            </span>
+                            <span className="flash-label-inline">
+                              Oferta Relâmpago · -{activeFlash.discountPct}%
+                            </span>
+                          </>
+                        )}
                     </>
                   );
                 })()}

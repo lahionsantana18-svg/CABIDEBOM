@@ -6,12 +6,6 @@ interface AdminFlashSaleTabProps {
   onFlashSaleUpdated?: (config: FlashSaleConfig) => void;
 }
 
-const formatBRL = (value: number) =>
-  Number(value || 0).toLocaleString('pt-BR', {
-    style: 'currency',
-    currency: 'BRL',
-  });
-
 function isoToDatetimeLocal(iso: string | null): string {
   if (!iso) return '';
   const d = new Date(iso);
@@ -29,23 +23,12 @@ function datetimeLocalToIso(value: string): string | null {
   return parsed.toISOString();
 }
 
-function formatPriceInput(value: number): string {
-  return Number(value || 0).toFixed(2).replace('.', ',');
-}
-
-function parsePriceInput(raw: string): number {
-  const cleaned = raw.trim().replace(/\s+/g, '').replace(',', '.');
-  return Number(cleaned);
-}
-
 export default function AdminFlashSaleTab({
   authHeaders,
   onFlashSaleUpdated,
 }: AdminFlashSaleTabProps) {
   const [config, setConfig] = useState<FlashSaleConfig | null>(null);
   const [enabled, setEnabled] = useState(false);
-  const [veludoPriceInput, setVeludoPriceInput] = useState('89,90');
-  const [madeiraPriceInput, setMadeiraPriceInput] = useState('99,90');
   const [endsAtInput, setEndsAtInput] = useState('');
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -55,8 +38,6 @@ export default function AdminFlashSaleTab({
   const applyConfig = useCallback((next: FlashSaleConfig) => {
     setConfig(next);
     setEnabled(Boolean(next.enabled));
-    setVeludoPriceInput(formatPriceInput(next.veludoPrice));
-    setMadeiraPriceInput(formatPriceInput(next.madeiraPrice));
     setEndsAtInput(isoToDatetimeLocal(next.endsAt));
   }, []);
 
@@ -87,9 +68,6 @@ export default function AdminFlashSaleTab({
     void loadConfig();
   }, [loadConfig]);
 
-  const veludoNormal = config?.veludoNormalPrice ?? 119.9;
-  const madeiraNormal = config?.madeiraNormalPrice ?? 129.9;
-
   const isExpiredInput =
     Boolean(endsAtInput.trim()) &&
     (() => {
@@ -101,26 +79,6 @@ export default function AdminFlashSaleTab({
     e.preventDefault();
     setErrorMsg('');
     setSuccessMsg('');
-
-    const veludoVal = parsePriceInput(veludoPriceInput);
-    const madeiraVal = parsePriceInput(madeiraPriceInput);
-
-    if (!Number.isFinite(veludoVal) || veludoVal <= 0 || veludoVal > veludoNormal) {
-      setErrorMsg(
-        `Informe um preço válido para o Cabide de Veludo (entre R$ 0,01 e ${formatBRL(
-          veludoNormal
-        )}).`
-      );
-      return;
-    }
-    if (!Number.isFinite(madeiraVal) || madeiraVal <= 0 || madeiraVal > madeiraNormal) {
-      setErrorMsg(
-        `Informe um preço válido para o Cabide de Madeira (entre R$ 0,01 e ${formatBRL(
-          madeiraNormal
-        )}).`
-      );
-      return;
-    }
 
     const endsAtIso = endsAtInput.trim() ? datetimeLocalToIso(endsAtInput) : null;
     if (endsAtInput.trim() && !endsAtIso) {
@@ -139,8 +97,8 @@ export default function AdminFlashSaleTab({
         },
         body: JSON.stringify({
           enabled,
-          veludoPrice: veludoVal,
-          madeiraPrice: madeiraVal,
+          veludoPrice: config?.veludoPrice ?? 89.9,
+          madeiraPrice: config?.madeiraPrice ?? 99.9,
           endsAt: endsAtIso,
         }),
       });
@@ -156,8 +114,8 @@ export default function AdminFlashSaleTab({
         saved.active
           ? 'Oferta relâmpago salva e ativa no site agora.'
           : saved.expired
-          ? 'Salvo. Como o prazo já encerrou, a oferta está desligada e o preço normal está ativo.'
-          : 'Oferta relâmpago desligada. O preço normal já está ativo no site.'
+          ? 'Salvo. Como o prazo já encerrou, a oferta está desligada no site.'
+          : 'Oferta relâmpago desligada no site.'
       );
     } catch {
       setErrorMsg('Erro de conexão ao salvar a oferta relâmpago.');
@@ -177,10 +135,10 @@ export default function AdminFlashSaleTab({
           <h3 className="me-section-title">Estado da oferta no site</h3>
           <p className="me-helper">
             {config?.active
-              ? 'Oferta ligada e sendo exibida agora para os clientes.'
+              ? 'Oferta ligada e exibindo o Cabide de Plástico Preto (Kit 20 unidades).'
               : config?.expired
-              ? 'Prazo encerrado: a oferta desligou sozinha e o preço normal voltou.'
-              : 'Oferta desligada: o preço normal está sendo exibido no site.'}
+              ? 'Prazo encerrado: a seção foi ocultada automaticamente no site.'
+              : 'Oferta desligada: a seção está oculta no site.'}
           </p>
         </div>
 
@@ -199,56 +157,22 @@ export default function AdminFlashSaleTab({
         </button>
       </div>
 
-      <div className="field-row">
-        <div className="field-group">
-          <label className="field-label" htmlFor="flash-veludo-price">
-            Preço da oferta — Veludo (Kit 20 un)
-          </label>
-          <input
-            id="flash-veludo-price"
-            type="text"
-            inputMode="decimal"
-            className="field-input tabular"
-            value={veludoPriceInput}
-            onChange={(e) => {
-              setVeludoPriceInput(e.target.value);
-              setSuccessMsg('');
-            }}
-            placeholder="89,90"
-            required
-          />
-          <span className="me-helper">
-            Preço normal: {formatBRL(veludoNormal)}
-          </span>
-        </div>
-
-        <div className="field-group">
-          <label className="field-label" htmlFor="flash-madeira-price">
-            Preço da oferta — Madeira (Kit 12 un)
-          </label>
-          <input
-            id="flash-madeira-price"
-            type="text"
-            inputMode="decimal"
-            className="field-input tabular"
-            value={madeiraPriceInput}
-            onChange={(e) => {
-              setMadeiraPriceInput(e.target.value);
-              setSuccessMsg('');
-            }}
-            placeholder="99,90"
-            required
-          />
-          <span className="me-helper">
-            Preço normal: {formatBRL(madeiraNormal)}
-          </span>
+      <div className="admin-flash-status-card">
+        <div>
+          <h3 className="me-section-title">Produto em destaque</h3>
+          <p className="me-helper">
+            Cabide de Plástico Preto · Kit 20 unidades · R$ 29,90 (Menos de R$ 1,50 cada).
+          </p>
+          <p className="me-helper">
+            Leve e prático, para roupas leves. Sem preço anterior riscado nem barra de vendidos.
+          </p>
         </div>
       </div>
 
       <div className="field-group">
         <div className="admin-flash-label-row">
           <label className="field-label" htmlFor="flash-ends-at">
-            Data e hora de término
+            Data e hora de término (opcional)
           </label>
           {endsAtInput && (
             <button
@@ -275,10 +199,14 @@ export default function AdminFlashSaleTab({
         />
         <span className="me-helper">
           {isExpiredInput
-            ? 'Essa data já passou — ao salvar, a oferta ficará desligada e o preço normal voltará.'
-            : 'Quando o prazo acabar, a oferta desliga sozinha e o preço normal volta automaticamente.'}
+            ? 'Essa data já passou — ao salvar, a oferta ficará oculta no site.'
+            : 'Se definir uma data real, o cronômetro aparece no site e desliga a seção ao encerrar. Sem data, a oferta fica exibida sem cronômetro.'}
         </span>
       </div>
+
+      <p className="me-helper">
+        Atenção: o preço de R$ 29,90 do Kit 20 está fixo no servidor para não mexer no checkout nem no frete. Além disso, o interruptor ligar/desligar ainda divide a mesma chave interna de preços legados de veludo e madeira no servidor — evite desligar antes de autorizar o desacoplamento no servidor.
+      </p>
 
       {errorMsg && (
         <p className="checkout-error" role="alert">

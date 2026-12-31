@@ -118,7 +118,7 @@ Informações oficiais da CABIDE BOM (use exatamente estes dados para dúvidas s
    - Cavas laterais para alças finas e barra inferior para calças.
    - Kits e preços:
      • Kit 10 unidades: R$ 49,90 (R$ 4,99/un)
-     • Kit 20 unidades: R$ 89,90 (Oferta Relâmpago, mais escolhido)
+     • Kit 20 unidades: R$ 89,90 (mais escolhido)
      • Kit 50 unidades: R$ 189,90 (frete grátis)
      • Kit 100 unidades: R$ 349,90 (frete grátis)
 
@@ -128,7 +128,7 @@ Informações oficiais da CABIDE BOM (use exatamente estes dados para dúvidas s
    - Gancho cromado giratório com ponta arredondada, cavas laterais e barra inferior firme para calças.
    - Kits e preços:
      • Kit 6 unidades: R$ 54,90 (R$ 9,15/un)
-     • Kit 12 unidades: R$ 99,90 (Oferta Relâmpago, mais escolhido)
+     • Kit 12 unidades: R$ 99,90 (mais escolhido)
      • Kit 24 unidades: R$ 189,90 (frete grátis)
      • Kit 50 unidades: R$ 369,90 (frete grátis)
 
@@ -137,7 +137,7 @@ Informações oficiais da CABIDE BOM (use exatamente estes dados para dúvidas s
    - Cor preta em acabamento fosco, com gancho curvo na mesma cor, barra inferior reta para calças e saias, e encaixes laterais para alças.
    - Kits e preços (frete calculado pelo Melhor Envio; não possui frete grátis):
      • Kit 10 unidades: R$ 15,90
-     • Kit 20 unidades: R$ 29,90
+     • Kit 20 unidades: R$ 29,90 (Oferta Relâmpago)
      • Kit 30 unidades: R$ 42,90
      • Kit 50 unidades: R$ 67,90
      • Kit 100 unidades: R$ 124,90
