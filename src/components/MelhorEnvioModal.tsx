@@ -1,7 +1,7 @@
 import { FormEvent, useCallback, useEffect, useState } from 'react';
 
 interface QuoteItemInput {
-  productId: 'veludo' | 'madeira';
+  productId: 'veludo' | 'madeira' | 'plastico';
   kitId: string;
   qty: number;
   units: number;
@@ -105,13 +105,21 @@ export default function MelhorEnvioModal({
       if (!resp.ok || !Array.isArray(data?.quotes)) {
         setErrorMsg(
           data?.error ||
-            'Não foi possível consultar o prazo agora. O frete grátis continua garantido para seu pedido.'
+            (isMixedCart
+              ? 'Não foi possível consultar o prazo agora. No carrinho misto com Cabide de Plástico Preto, o frete é fixo em R$ 12,00.'
+              : isPlasticoOnly
+              ? 'Não foi possível calcular o frete agora. Tente novamente em instantes.'
+              : 'Não foi possível consultar o prazo agora. O frete grátis continua garantido para seu pedido.')
         );
         return;
       }
       if (data.quotes.length === 0) {
         setErrorMsg(
-          'Nenhuma transportadora retornou opções disponíveis para este CEP no momento. O frete grátis continua garantido.'
+          isMixedCart
+            ? 'Nenhuma transportadora retornou opções disponíveis para este CEP no momento. No carrinho misto, o frete é fixo em R$ 12,00.'
+            : isPlasticoOnly
+            ? 'Nenhuma transportadora retornou opções disponíveis para este CEP no momento.'
+            : 'Nenhuma transportadora retornou opções disponíveis para este CEP no momento. O frete grátis continua garantido.'
         );
         return;
       }
@@ -127,6 +135,12 @@ export default function MelhorEnvioModal({
 
   if (!open) return null;
 
+  const hasPlastico = bagItems.some((i) => i.productId === 'plastico');
+  const hasOther = bagItems.some(
+    (i) => i.productId === 'veludo' || i.productId === 'madeira'
+  );
+  const isMixedCart = hasPlastico && hasOther;
+  const isPlasticoOnly = hasPlastico && !hasOther;
   const readyForQuote = Boolean(status?.available);
 
   return (
@@ -144,8 +158,11 @@ export default function MelhorEnvioModal({
               Consultar prazo e frete
             </h2>
             <p className="me-subtitle">
-              Informe apenas o seu CEP de destino. O frete grátis já está
-              aplicado automaticamente para qualquer valor na CABIDE BOM.
+              {isMixedCart
+                ? 'Informe o seu CEP de destino. Para carrinho misto com Cabide de Plástico Preto, o frete é fixo em R$ 12,00.'
+                : isPlasticoOnly
+                ? 'Informe o seu CEP de destino para calcular o frete real do Cabide de Plástico Preto pelo Melhor Envio.'
+                : 'Informe apenas o seu CEP de destino. O frete grátis já está aplicado automaticamente para veludo e madeira na CABIDE BOM.'}
             </p>
           </div>
           <button
@@ -169,23 +186,33 @@ export default function MelhorEnvioModal({
           <div className="me-status-card">
             <div className="me-status-row">
               <div>
-                <strong>Frete grátis para todo o Brasil</strong>
+                <strong>
+                  {isMixedCart
+                    ? 'Frete fixo (carrinho misto)'
+                    : isPlasticoOnly
+                    ? 'Frete calculado pelo Melhor Envio'
+                    : 'Frete grátis para todo o Brasil'}
+                </strong>
                 <p className="me-helper">
                   {bagItems.length > 0
                     ? `Cálculo baseado nos ${bagItems.reduce((sum, i) => sum + i.qty, 0)} item(ns) da sua sacola.`
                     : 'Cálculo de referência para 1 Kit 20 Cabides de Veludo Preto.'}
                 </p>
               </div>
-              <span className="status-tag is-ok">R$ 0,00</span>
+              <span className="status-tag is-ok">
+                {isMixedCart ? 'R$ 12,00' : isPlasticoOnly ? 'Por CEP' : 'R$ 0,00'}
+              </span>
             </div>
           </div>
 
           {!loadingStatus && status && !readyForQuote && (
             <div className="me-status-card" role="status">
               <p className="me-helper">
-                A consulta automática de prazos por transportadora está
-                temporariamente indisponível. Não exibimos valores simulados —
-                seu pedido segue normalmente com frete grátis (R$ 0,00).
+                {isMixedCart
+                  ? 'A consulta automática de prazos está temporariamente indisponível. Não exibimos valores simulados — no carrinho misto, o frete é fixo em R$ 12,00.'
+                  : isPlasticoOnly
+                  ? 'A cotação automática do Melhor Envio está temporariamente indisponível. Não exibimos valores simulados.'
+                  : 'A consulta automática de prazos por transportadora está temporariamente indisponível. Não exibimos valores simulados — seu pedido segue normalmente com frete grátis (R$ 0,00).'}
               </p>
             </div>
           )}
@@ -244,8 +271,11 @@ export default function MelhorEnvioModal({
                   );
                 })}
                 <p className="me-helper">
-                  Os valores exibidos são de referência das transportadoras. No
-                  fechamento do pedido você paga R$ 0,00 de frete.
+                  {isMixedCart
+                    ? 'Os valores exibidos são de referência das transportadoras. No carrinho misto com Cabide de Plástico Preto, você paga frete fixo de R$ 12,00.'
+                    : isPlasticoOnly
+                    ? 'Escolha a transportadora desejada diretamente no carrinho ao finalizar seu pedido.'
+                    : 'Os valores exibidos são de referência das transportadoras. No fechamento do pedido você paga R$ 0,00 de frete.'}
                 </p>
               </div>
             )}

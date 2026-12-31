@@ -13,7 +13,7 @@ import {
 } from '../utils/metaPixel';
 
 export interface BagItem {
-  productId: 'veludo' | 'madeira';
+  productId: 'veludo' | 'madeira' | 'plastico';
   productName: string;
   kitId: string;
   label: string;
@@ -43,8 +43,8 @@ interface BagDrawerProps {
   userAddresses: CustomerAddress[];
   authToken: string;
   onClose: () => void;
-  onUpdateQty: (productId: 'veludo' | 'madeira', kitId: string, delta: number) => void;
-  onRemoveItem: (productId: 'veludo' | 'madeira', kitId: string) => void;
+  onUpdateQty: (productId: 'veludo' | 'madeira' | 'plastico', kitId: string, delta: number) => void;
+  onRemoveItem: (productId: 'veludo' | 'madeira' | 'plastico', kitId: string) => void;
   onClearBag: () => void;
   onOrderCreated?: (orderCode: string) => void;
 }
@@ -173,6 +173,32 @@ export default function BagDrawer({
   const totalCount = useMemo(
     () => items.reduce((sum, it) => sum + it.qty, 0),
     [items]
+  );
+  const hasPlastico = useMemo(
+    () => items.some((it) => it.productId === 'plastico'),
+    [items]
+  );
+  const hasOtherProducts = useMemo(
+    () => items.some((it) => it.productId === 'veludo' || it.productId === 'madeira'),
+    [items]
+  );
+  const isMixedCart = hasPlastico && hasOtherProducts;
+  const isPlasticoOnly = hasPlastico && !hasOtherProducts;
+  const selectedQuote = useMemo(
+    () => quotes.find((q) => q.id === selectedQuoteId) || null,
+    [quotes, selectedQuoteId]
+  );
+  const shippingFee = useMemo(() => {
+    if (!hasPlastico) return 0;
+    if (isMixedCart) return 12;
+    const priceNum = Number(selectedQuote?.price);
+    return selectedQuote && Number.isFinite(priceNum) && priceNum > 0
+      ? Number(priceNum.toFixed(2))
+      : null;
+  }, [hasPlastico, isMixedCart, selectedQuote]);
+  const orderTotal = useMemo(
+    () => Number((subtotal + (shippingFee ?? 0)).toFixed(2)),
+    [subtotal, shippingFee]
   );
 
   const itemsSignature = useMemo(
@@ -386,7 +412,12 @@ export default function BagDrawer({
 
     const orderCode = generateOrderCode();
     const cityLabel = `${cleanCity} - ${stateAbbr}`;
-    const selectedQuote = quotes.find((q) => q.id === selectedQuoteId) || null;
+    if (isPlasticoOnly && !selectedQuote) {
+      setSubmitError(
+        'Volte ao carrinho e calcule o frete pelo Melhor Envio para finalizar pedidos com o Cabide de Plástico Preto.'
+      );
+      return;
+    }
 
     setSubmitting(true);
     try {
@@ -445,7 +476,7 @@ export default function BagDrawer({
         return;
       }
 
-      const createdTotal = Number(data.order.total || subtotal);
+      const createdTotal = Number(data.order.total || orderTotal);
       const createdCode = String(data.order.code || orderCode);
       const serverPayment = data.payment || {};
       const resolvedMethod: CoraPaymentMethod =
@@ -514,10 +545,12 @@ export default function BagDrawer({
           label: it.label,
           price: it.unitPrice,
         })),
-        shippingLabel: selectedQuote
+        shippingLabel: isMixedCart
+          ? 'Frete fixo (carrinho misto) — R$ 12,00'
+          : selectedQuote
           ? `${selectedQuote.company} ${selectedQuote.name}${
               selectedQuote.deliveryTime ? ` (${selectedQuote.deliveryTime} dias úteis)` : ''
-            } — ${formatBRL(selectedQuote.price)}`
+            } — ${formatBRL(hasPlastico ? selectedQuote.price : 0)}`
           : null,
         contentIds: items.map((it) => it.kitId),
         totalQty: totalCount,
@@ -567,7 +600,6 @@ export default function BagDrawer({
     }
   };
 
-  const selectedQuote = quotes.find((q) => q.id === selectedQuoteId) || null;
   void storeConfig;
 
   return (
@@ -606,10 +638,18 @@ export default function BagDrawer({
 
         {step !== 'confirmed' && (
           <div className="shipping-bar-wrap">
-            <span>Frete grátis para todo o Brasil</span>
-            <div className="shipping-track" aria-hidden="true">
-              <div className="shipping-fill" style={{ width: '100%' }} />
-            </div>
+            <span>
+              {isMixedCart
+                ? 'Frete fixo de R$ 12,00 (carrinho misto)'
+                : isPlasticoOnly
+                ? 'Frete calculado pelo Melhor Envio'
+                : 'Frete grátis para todo o Brasil'}
+            </span>
+            {!hasPlastico && (
+              <div className="shipping-track" aria-hidden="true">
+                <div className="shipping-fill" style={{ width: '100%' }} />
+              </div>
+            )}
           </div>
         )}
 
@@ -1353,15 +1393,25 @@ export default function BagDrawer({
           <div className="drawer-footer">
             <div className="drawer-summary-line">
               <span>Frete</span>
-              <span>
-                {selectedQuote
+              <span className={hasPlastico ? 'tabular' : undefined}>
+                {isMixedCart
+                  ? 'Fixo · R$ 12,00'
+                  : isPlasticoOnly
+                  ? selectedQuote && shippingFee !== null
+                    ? `${selectedQuote.company} · ${formatBRL(shippingFee)}`
+                    : 'Calcule pelo CEP'
+                  : selectedQuote
                   ? `${selectedQuote.company} · Grátis`
                   : 'Grátis'}
               </span>
             </div>
             <div className="drawer-total-row">
               <span>Total</span>
-              <span className="drawer-total">{formatBRL(subtotal)}</span>
+              <span className="drawer-total">
+                {isPlasticoOnly && shippingFee === null
+                  ? `${formatBRL(subtotal)} + frete`
+                  : formatBRL(orderTotal)}
+              </span>
             </div>
             {step === 'bag' ? (
               <button
@@ -1369,11 +1419,17 @@ export default function BagDrawer({
                 className="btn btn-primary btn-full"
                 onClick={() => {
                   setSubmitError('');
+                  if (isPlasticoOnly && !selectedQuote) {
+                    setShippingError(
+                      'Informe seu CEP e clique em "Calcular" para escolher o frete antes de finalizar.'
+                    );
+                    return;
+                  }
                   trackMetaPixelEvent('InitiateCheckout', {
                     content_ids: items.map((it) => it.kitId),
                     content_type: 'product',
                     num_items: totalCount,
-                    value: Number(subtotal.toFixed(2)),
+                    value: Number(orderTotal.toFixed(2)),
                     currency: 'BRL',
                   });
                   setStep('checkout');

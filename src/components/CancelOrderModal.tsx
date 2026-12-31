@@ -255,8 +255,9 @@ export default function CancelOrderModal({
                   target="_blank"
                   rel="noopener noreferrer"
                   className="btn btn-ghost"
+                  aria-label={`Suporte pelo WhatsApp ${displayWhatsApp}`}
                 >
-                  Falar no WhatsApp
+                  Suporte
                 </a>
               </div>
             </div>
@@ -396,8 +397,9 @@ export default function CancelOrderModal({
                       target="_blank"
                       rel="noopener noreferrer"
                       className="btn btn-primary btn-whatsapp btn-full"
+                      aria-label={`Suporte pelo WhatsApp ${displayWhatsApp}`}
                     >
-                      Falar pelo WhatsApp ({displayWhatsApp})
+                      Suporte
                     </a>
                   )}
                 </div>

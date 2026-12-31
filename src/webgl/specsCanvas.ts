@@ -5,7 +5,7 @@ interface Point3D {
   z: number;
 }
 
-export type SpecsCanvasMode = 'veludo' | 'madeira';
+export type SpecsCanvasMode = 'veludo' | 'madeira' | 'plastico';
 
 export function initSpecsCanvas(
   canvas: HTMLCanvasElement | null,
@@ -16,7 +16,7 @@ export function initSpecsCanvas(
   if (!ctx) return () => {};
 
   const prefersReduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-  let angle = mode === 'madeira' ? 0.42 : -0.35;
+  let angle = mode === 'madeira' ? 0.42 : mode === 'plastico' ? 0.24 : -0.35;
   const targetSpeed = 0.0065;
   let hoverBoost = 0;
   let rafId = 0;
@@ -45,6 +45,7 @@ export function initSpecsCanvas(
   resize();
 
   const isWood = mode === 'madeira';
+  const isPlastic = mode === 'plastico';
 
   // Outer silhouette profile tailored per model
   const bodyProfile: [number, number][] = isWood
@@ -146,7 +147,7 @@ export function initSpecsCanvas(
     [-0.26, hookBaseY + 0.41],
   ];
 
-  const halfDepth = isWood ? 0.115 : 0.036;
+  const halfDepth = isWood ? 0.115 : isPlastic ? 0.024 : 0.036;
 
   const project = (pt: Point3D, cx: number, cy: number, scale: number, yaw: number) => {
     const cosY = Math.cos(yaw);

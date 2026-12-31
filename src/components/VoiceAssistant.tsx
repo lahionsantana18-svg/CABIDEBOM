@@ -23,10 +23,10 @@ interface VoiceAssistantModalProps {
 }
 
 const SUGGESTED_QUESTIONS = [
-  'Qual a diferença entre veludo e madeira?',
+  'Qual a diferença entre veludo, madeira e plástico?',
   'Como organizar o guarda-roupa pequeno?',
   'Como tirar cheiro de mofo de casaco?',
-  'Quanto custa o frete e qual a garantia?',
+  'Como funciona o frete para cada modelo?',
 ];
 
 function float32ToBase64Pcm16(input: Float32Array): string {

@@ -132,15 +132,25 @@ Informações oficiais da CABIDE BOM (use exatamente estes dados para dúvidas s
      • Kit 24 unidades: R$ 189,90 (frete grátis)
      • Kit 50 unidades: R$ 369,90 (frete grátis)
 
-3. Frete e entrega:
-   - Frete grátis para QUALQUER valor em todo o Brasil, sem pedido mínimo.
-   - Envio imediato após confirmação do pagamento.
+3. Cabide de Plástico Preto:
+   - Leve e prático, indicado para roupas leves, como camisas e camisetas.
+   - Cor preta em acabamento fosco, com gancho curvo na mesma cor, barra inferior reta para calças e saias, e encaixes laterais para alças.
+   - Kits e preços (frete calculado pelo Melhor Envio; não possui frete grátis):
+     • Kit 10 unidades: R$ 15,90
+     • Kit 20 unidades: R$ 29,90
+     • Kit 30 unidades: R$ 42,90
+     • Kit 50 unidades: R$ 67,90
+     • Kit 100 unidades: R$ 124,90
+
+4. Frete e entrega:
+   - Cabide de Veludo Preto e Cabide de Madeira Natural têm frete grátis para todo o Brasil.
+   - Pedidos apenas com Cabide de Plástico Preto têm o frete calculado pelo Melhor Envio no carrinho.
+   - Carrinho misto (Plástico Preto junto com Veludo ou Madeira) tem frete fixo de R$ 12,00.
+   - Envio após confirmação do pagamento.
    - Após confirmar o recebimento da encomenda em "Meus pedidos", o cliente pode avaliar o produto comprado.
 
-4. Como pedir e pagamento:
-   - Todos os pedidos são finalizados diretamente pelo WhatsApp oficial da CABIDE BOM: (11) 93234-3284 (https://wa.me/5511932343284).
-   - O cliente escolhe o modelo e o kit no site, clica em "Pedir pelo WhatsApp" e conclui atendimento, pagamento e envio direto por lá.
-   - Não há carrinho nem checkout no site; direcione sempre o cliente para o WhatsApp (11) 93234-3284 para fechar o pedido.
+5. Como pedir e pagamento:
+   - O cliente pode finalizar direto no site (Pix ou Boleto via Banco Cora) ou tirar dúvidas pelo WhatsApp oficial da CABIDE BOM: (11) 93234-3284 (https://wa.me/5511932343284).
 
 5. Garantia:
    - 30 dias de satisfação garantida (troca ou reembolso sem burocracia).
@@ -1350,6 +1360,11 @@ const DEFAULT_SHIPPING_PACKAGES = {
   'madeira-12': { weight: 1.83, length: 46, width: 30, height: 16 },
   'madeira-24': { weight: 3.51, length: 46, width: 30, height: 24 },
   'madeira-50': { weight: 7.15, length: 46, width: 30, height: 40 },
+  'plastico-10': { weight: 0.58, length: 42, width: 24, height: 8 },
+  'plastico-20': { weight: 1.08, length: 42, width: 24, height: 12 },
+  'plastico-30': { weight: 1.58, length: 42, width: 24, height: 16 },
+  'plastico-50': { weight: 2.6, length: 42, width: 24, height: 24 },
+  'plastico-100': { weight: 5.1, length: 42, width: 24, height: 42 },
 };
 
 function parseShippingNumber(raw, min, max, label) {
@@ -1468,7 +1483,7 @@ function buildPackageFromOrderItems(rawItems, packagesMap = DEFAULT_SHIPPING_PAC
 
   for (const it of validItems) {
     const productId = it?.productId;
-    if (productId !== 'veludo' && productId !== 'madeira') {
+    if (productId !== 'veludo' && productId !== 'madeira' && productId !== 'plastico') {
       return {
         ok: false,
         error: 'Produto inválido no cálculo de frete.',
@@ -1652,7 +1667,10 @@ const ORDER_CODE_RE = /^CB\d{4,6}$/;
 const PRODUCT_NAMES = {
   veludo: 'Cabide de Veludo Preto',
   madeira: 'Cabide de Madeira Natural',
+  plastico: 'Cabide de Plástico Preto',
 };
+
+const MIXED_PLASTICO_SHIPPING_FEE = 12.0;
 
 // Authoritative product & kit pricing catalog (prevents client-side price tampering)
 const OFFICIAL_KIT_CATALOG = {
@@ -1667,6 +1685,13 @@ const OFFICIAL_KIT_CATALOG = {
     'madeira-12': { units: 12, price: 99.9, label: 'Kit 12 unidades' },
     'madeira-24': { units: 24, price: 189.9, label: 'Kit 24 unidades' },
     'madeira-50': { units: 50, price: 369.9, label: 'Kit 50 unidades' },
+  },
+  plastico: {
+    'plastico-10': { units: 10, price: 15.9, label: 'Kit 10 unidades' },
+    'plastico-20': { units: 20, price: 29.9, label: 'Kit 20 unidades' },
+    'plastico-30': { units: 30, price: 42.9, label: 'Kit 30 unidades' },
+    'plastico-50': { units: 50, price: 67.9, label: 'Kit 50 unidades' },
+    'plastico-100': { units: 100, price: 124.9, label: 'Kit 100 unidades' },
   },
 };
 
@@ -1984,7 +2009,7 @@ async function verifyAndSyncCoraOrder(orderCode, { expectedInvoiceId = null } = 
     activeCoraSyncLocks.delete(orderCode);
   }
 }
-const ALLOWED_CLICK_PRODUCTS = new Set(['veludo', 'madeira', 'oferta_relampago']);
+const ALLOWED_CLICK_PRODUCTS = new Set(['veludo', 'madeira', 'plastico', 'oferta_relampago']);
 const CLICK_RETENTION_MS = 35 * 24 * 60 * 60 * 1000;
 const MAX_STORED_CLICKS = 25000;
 const FLASH_SALE_NORMAL_PRICES = {
@@ -2014,7 +2039,7 @@ function getBrazilDayStartMs(nowMs = Date.now()) {
 }
 
 function emptyClickBucket() {
-  return { veludo: 0, madeira: 0, oferta_relampago: 0, total: 0 };
+  return { veludo: 0, madeira: 0, plastico: 0, oferta_relampago: 0, total: 0 };
 }
 
 function computeWhatsAppSummary(events, nowMs = Date.now()) {
@@ -2140,6 +2165,7 @@ function computeReviewStats(reviews) {
   const byProduct = {
     veludo: { count: 0, sum: 0, average: 0 },
     madeira: { count: 0, sum: 0, average: 0 },
+    plastico: { count: 0, sum: 0, average: 0 },
   };
 
   for (const r of reviews) {
@@ -2147,7 +2173,7 @@ function computeReviewStats(reviews) {
     if (rating < 1) continue;
     distribution[rating] += 1;
     sum += rating;
-    if (r.productId === 'veludo' || r.productId === 'madeira') {
+    if (r.productId === 'veludo' || r.productId === 'madeira' || r.productId === 'plastico') {
       byProduct[r.productId].count += 1;
       byProduct[r.productId].sum += rating;
     }
@@ -2173,6 +2199,13 @@ function computeReviewStats(reviews) {
         average:
           byProduct.madeira.count > 0
             ? Number((byProduct.madeira.sum / byProduct.madeira.count).toFixed(1))
+            : 0,
+      },
+      plastico: {
+        count: byProduct.plastico.count,
+        average:
+          byProduct.plastico.count > 0
+            ? Number((byProduct.plastico.sum / byProduct.plastico.count).toFixed(1))
             : 0,
       },
     },
@@ -3414,7 +3447,7 @@ async function startServer() {
     const items = [];
     for (const item of rawItems) {
       const productId = item?.productId;
-      if (productId !== 'veludo' && productId !== 'madeira') {
+      if (productId !== 'veludo' && productId !== 'madeira' && productId !== 'plastico') {
         res.status(400).json({ error: 'Produto inválido no pedido.' });
         return;
       }
@@ -3455,9 +3488,20 @@ async function startServer() {
       });
     }
 
-    const computedTotal = Number(
+    const itemsSubtotal = Number(
       items.reduce((sum, it) => sum + it.price * it.qty, 0).toFixed(2)
     );
+    const hasPlastico = items.some((it) => it.productId === 'plastico');
+    const hasOtherProducts = items.some(
+      (it) => it.productId === 'veludo' || it.productId === 'madeira'
+    );
+    let shippingFee = 0;
+    let shippingFeeLabel = '';
+    if (hasPlastico && hasOtherProducts) {
+      shippingFee = MIXED_PLASTICO_SHIPPING_FEE;
+      shippingFeeLabel = 'Frete fixo (carrinho misto)';
+    }
+    let computedTotal = Number((itemsSubtotal + shippingFee).toFixed(2));
 
     try {
       const existing = await db.findOrderByCode(code);
@@ -3504,6 +3548,15 @@ async function startServer() {
         return;
       }
 
+      const selectedShipping = sanitizeShippingServiceSelection(req.body?.shippingService);
+      if (hasPlastico && !hasOtherProducts && !selectedShipping) {
+        res.status(400).json({
+          error:
+            'Calcule e selecione uma opção de frete pelo Melhor Envio antes de finalizar o pedido com o Cabide de Plástico Preto.',
+        });
+        return;
+      }
+
       const coraStatus = getCoraPublicStatus();
       if (!coraStatus.configured) {
         console.error(
@@ -3541,6 +3594,93 @@ async function startServer() {
         return;
       }
 
+      let validatedShippingSelection = selectedShipping;
+
+      // Pedidos somente com Cabide de Plástico Preto exigem frete real validado pelo Melhor Envio
+      if (hasPlastico && !hasOtherProducts) {
+        const meCreds = getMelhorEnvioCredentials();
+        const meConfigured = meCreds.clientIdPresent && meCreds.clientSecretPresent;
+        const { session: meSession } = await resolveActiveMelhorEnvioSessionWithReason(req);
+        let meSender = null;
+        try {
+          meSender = await db.getStoreSetting(MELHOR_ENVIO_SENDER_KEY);
+        } catch {
+          meSender = null;
+        }
+        const meFromCep = normalizeCep(normalizeSenderInputObject(meSender).postalCode);
+        if (!meConfigured || !meSession || !meFromCep) {
+          res.status(503).json({
+            error:
+              'Não foi possível validar o frete pelo Melhor Envio no momento. Tente novamente em instantes.',
+          });
+          return;
+        }
+        const shippingPackagesMap = await getNormalizedShippingPackagesMap();
+        const built = buildPackageFromOrderItems(
+          items,
+          shippingPackagesMap,
+          resolveAuthoritativeKitPrice
+        );
+        if (!built.ok) {
+          res.status(400).json({ error: built.error });
+          return;
+        }
+        const meResult = await callMelhorEnvioApi(
+          meSession,
+          '/api/v2/me/shipment/calculate',
+          'POST',
+          {
+            from: { postal_code: meFromCep },
+            to: { postal_code: zipDigits },
+            products: [
+              {
+                id: 'cabidebom-kit',
+                width: built.pkg.width,
+                height: built.pkg.height,
+                length: built.pkg.length,
+                weight: built.pkg.weight,
+                insurance_value: Number(built.pkg.insuranceValue.toFixed(2)),
+                quantity: built.pkg.quantity,
+              },
+            ],
+          }
+        );
+        const meQuotes = meResult.ok ? extractMelhorEnvioQuotesList(meResult.data) : null;
+        if (!meResult.ok || !meQuotes) {
+          res.status(502).json({
+            error:
+              'Não foi possível confirmar o valor do frete no Melhor Envio. Recalcule o frete e tente novamente.',
+          });
+          return;
+        }
+        const matched = meQuotes.find(
+          (q) => Number(q?.id) === selectedShipping.serviceId && !q?.error
+        );
+        const matchedPrice = Number(matched?.custom_price ?? matched?.price);
+        if (!matched || !Number.isFinite(matchedPrice) || matchedPrice <= 0) {
+          res.status(400).json({
+            error:
+              'A opção de frete selecionada não está mais disponível para este CEP. Recalcule o frete e escolha outra opção.',
+          });
+          return;
+        }
+        shippingFee = Number(matchedPrice.toFixed(2));
+        const matchedCompany = sanitizeText(matched?.company?.name, 60);
+        const matchedName = sanitizeText(matched?.name, 60);
+        shippingFeeLabel = `${matchedCompany} ${matchedName}`.trim() || 'Frete Melhor Envio';
+        validatedShippingSelection = {
+          serviceId: Number(matched.id),
+          company: matchedCompany,
+          name: matchedName,
+          price: shippingFee,
+          deliveryTime:
+            Number(matched?.custom_delivery_time ?? matched?.delivery_time) ||
+            selectedShipping.deliveryTime ||
+            null,
+        };
+        computedTotal = Number((itemsSubtotal + shippingFee).toFixed(2));
+      }
+
       const created = await db.createOrder({
         code,
         customerId: linkedCustomerId,
@@ -3557,26 +3697,44 @@ async function startServer() {
         await db.saveOrderShippingDetails(code, recipientSnapshot);
       }
 
-      const selectedShipping = sanitizeShippingServiceSelection(req.body?.shippingService);
-      if (selectedShipping) {
+      if (validatedShippingSelection || shippingFee > 0) {
         try {
           const selections = await loadJsonObjectSetting(ORDER_SHIPPING_SELECTIONS_KEY);
-          selections[code] = { ...selectedShipping, savedAt: new Date().toISOString() };
+          selections[code] = {
+            ...(validatedShippingSelection || {}),
+            ...(shippingFee > 0 ? { shippingFee, shippingFeeLabel } : {}),
+            savedAt: new Date().toISOString(),
+          };
           await db.setStoreSetting(ORDER_SHIPPING_SELECTIONS_KEY, selections);
         } catch (selErr) {
           console.error('Failed to save selected shipping service:', selErr?.message || selErr);
         }
       }
 
-      const orderSummary = await buildOrderSummaryAsync(created);
+      const orderSummary = {
+        ...(await buildOrderSummaryAsync(created)),
+        ...(shippingFee > 0 ? { shippingFee, shippingFeeLabel } : {}),
+      };
 
       try {
         const amountCents = Math.round(computedTotal * 100);
+        const coraItems =
+          shippingFee > 0
+            ? [
+                ...items,
+                {
+                  productName: 'Frete',
+                  label: shippingFeeLabel || 'Envio',
+                  qty: 1,
+                  price: shippingFee,
+                },
+              ]
+            : items;
         const invoice = await createCoraInvoice({
           orderCode: code,
           amountCents,
           customer: recipientSnapshot,
-          items,
+          items: coraItems,
           paymentMethod,
         });
 
@@ -5682,7 +5840,7 @@ async function startServer() {
         String(b.createdAt).localeCompare(String(a.createdAt))
       );
       const filtered =
-        productFilter === 'veludo' || productFilter === 'madeira'
+        productFilter === 'veludo' || productFilter === 'madeira' || productFilter === 'plastico'
           ? combinedAll.filter((r) => r.productId === productFilter)
           : combinedAll;
 
@@ -5729,7 +5887,7 @@ async function startServer() {
     const comment = sanitizeText(req.body?.comment ?? '', 600);
     const photoCheck = sanitizeReviewPhotoDataUrl(req.body?.photoDataUrl);
 
-    if (productId !== 'veludo' && productId !== 'madeira') {
+    if (productId !== 'veludo' && productId !== 'madeira' && productId !== 'plastico') {
       res.status(400).json({ error: 'Selecione o cabide que você recebeu.' });
       return;
     }
@@ -7444,6 +7602,11 @@ async function startServer() {
       console.error(
         `[MELHOR_ENVIO_CALCULATE_UNAVAILABLE] sandbox=${isMelhorEnvioSandbox()} | baseUrl=${getMelhorEnvioBaseUrl()} | missing=${missing.join(',')} | sessionReason=${sessionReason || 'none'} | fromCepPresent=${Boolean(fromCep)}`
       );
+      const requestedItems = Array.isArray(req.body?.items) ? req.body.items : [];
+      const includesPlastico = requestedItems.some((it) => it?.productId === 'plastico');
+      const includesOther = requestedItems.some(
+        (it) => it?.productId === 'veludo' || it?.productId === 'madeira'
+      );
       if (isAdminCaller) {
         const reasons = [];
         if (!configured) {
@@ -7469,14 +7632,20 @@ async function startServer() {
           reasons.push('CEP de origem não cadastrado no Painel Admin');
         }
         res.status(!session || !configured ? 503 : 400).json({
-          error: `Cotação automática indisponível (${reasons.join(' e ')}). O frete grátis continua garantido para seu pedido.`,
+          error: includesPlastico
+            ? `Cotação automática indisponível (${reasons.join(' e ')}).`
+            : `Cotação automática indisponível (${reasons.join(' e ')}). O frete grátis continua garantido para seu pedido.`,
           missing,
           sessionReason,
         });
       } else {
         res.status(503).json({
           error:
-            'A consulta automática de prazo por transportadora está indisponível no momento. O frete grátis (R$ 0,00) continua garantido para seu pedido.',
+            includesPlastico && includesOther
+              ? 'A consulta automática de prazo está indisponível no momento. Para carrinho misto com Cabide de Plástico Preto, o frete é fixo em R$ 12,00.'
+              : includesPlastico
+              ? 'A cotação automática do Melhor Envio está indisponível no momento. Tente novamente em instantes.'
+              : 'A consulta automática de prazo por transportadora está indisponível no momento. O frete grátis (R$ 0,00) continua garantido para seu pedido.',
         });
       }
       return;

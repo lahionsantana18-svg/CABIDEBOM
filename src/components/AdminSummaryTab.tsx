@@ -55,7 +55,7 @@ export default function AdminSummaryTab({ authHeaders }: AdminSummaryTabProps) {
   }, [loadSummary]);
 
   const getBucket = (key: 'today' | 'last7Days' | 'last30Days'): WhatsAppSummaryBucket =>
-    summary?.[key] ?? { veludo: 0, madeira: 0, oferta_relampago: 0, total: 0 };
+    summary?.[key] ?? { veludo: 0, madeira: 0, plastico: 0, oferta_relampago: 0, total: 0 };
 
   return (
     <div className="admin-summary-wrap">
@@ -111,6 +111,7 @@ export default function AdminSummaryTab({ authHeaders }: AdminSummaryTabProps) {
                   <th>Período</th>
                   <th>Cabide de Veludo</th>
                   <th>Cabide de Madeira</th>
+                  <th>Cabide de Plástico</th>
                   <th>Oferta relâmpago</th>
                   <th>Total</th>
                 </tr>
@@ -125,6 +126,7 @@ export default function AdminSummaryTab({ authHeaders }: AdminSummaryTabProps) {
                       </td>
                       <td className="tabular">{formatCount(bucket.veludo)}</td>
                       <td className="tabular">{formatCount(bucket.madeira)}</td>
+                      <td className="tabular">{formatCount(bucket.plastico ?? 0)}</td>
                       <td className="tabular">
                         {formatCount(bucket.oferta_relampago)}
                       </td>

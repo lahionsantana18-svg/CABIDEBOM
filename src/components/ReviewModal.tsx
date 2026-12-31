@@ -22,6 +22,11 @@ const HANGER_CHOICES: Array<{
     label: 'Cabide de Madeira',
     image: '/assets/cabide/cabide-madeira.png',
   },
+  {
+    id: 'plastico',
+    label: 'Cabide de Plástico Preto',
+    image: '/assets/cabide/cabide-plastico.png',
+  },
 ];
 
 async function compressImageToDataUrl(file: File): Promise<string> {

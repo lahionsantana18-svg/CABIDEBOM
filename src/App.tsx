@@ -44,7 +44,7 @@ import madeiraEmUsoImg from './assets/images/madeira_em_uso_1798497792002.jpg';
 
 gsap.registerPlugin(ScrollTrigger);
 
-type ProductId = 'veludo' | 'madeira';
+type ProductId = 'veludo' | 'madeira' | 'plastico';
 
 interface KitOption {
   id: string;
@@ -187,6 +187,70 @@ const PRODUCTS: ProductDef[] = [
     ],
     previewNote: 'Madeira natural envernizada com gancho cromado',
   },
+  {
+    id: 'plastico',
+    shortName: 'Plástico Preto',
+    name: 'Cabide de Plástico Preto',
+    kicker: 'Uso diário',
+    dotColor: '#2c2c2b',
+    cardDesc:
+      'Leve e prático para o dia a dia, com acabamento fosco, gancho curvo, barra inferior reta e encaixes laterais para alças.',
+    heroSub:
+      'Leve e prático, indicado para roupas leves, como camisas e camisetas. Cor preta em acabamento fosco, com gancho curvo na mesma cor, barra inferior reta para calças e saias e encaixes laterais para alças.',
+    image: '/assets/cabide/cabide-plastico.png',
+    unitBasePrice: 1.59,
+    defaultKitId: 'plastico-10',
+    kits: [
+      {
+        id: 'plastico-10',
+        label: 'Kit 10 unidades',
+        units: 10,
+        price: 15.9,
+        note: 'Entrada prática',
+        stackLayers: 2,
+      },
+      {
+        id: 'plastico-20',
+        label: 'Kit 20 unidades',
+        units: 20,
+        price: 29.9,
+        note: 'Mais econômico',
+        stackLayers: 3,
+      },
+      {
+        id: 'plastico-30',
+        label: 'Kit 30 unidades',
+        units: 30,
+        price: 42.9,
+        note: 'Guarda-roupa leve',
+        stackLayers: 3,
+      },
+      {
+        id: 'plastico-50',
+        label: 'Kit 50 unidades',
+        units: 50,
+        price: 67.9,
+        note: 'Ótimo custo por un',
+        stackLayers: 4,
+      },
+      {
+        id: 'plastico-100',
+        label: 'Kit 100 unidades',
+        units: 100,
+        price: 124.9,
+        note: 'Melhor preço por un',
+        stackLayers: 5,
+      },
+    ],
+    specs: [
+      { label: 'Perfil', value: 'Leve e prático para uso diário' },
+      { label: 'Acabamento', value: 'Plástico preto fosco com gancho curvo' },
+      { label: 'Indicado para', value: 'Roupas leves, como camisas e camisetas' },
+      { label: 'Recursos', value: 'Barra inferior reta e encaixes laterais para alças' },
+      { label: 'Frete', value: 'Calculado pelo Melhor Envio (R$ 12,00 no carrinho misto)' },
+    ],
+    previewNote: 'Plástico preto fosco com gancho curvo e barra reta',
+  },
 ];
 
 const FLASH_DEALS: FlashDeal[] = [
@@ -315,6 +379,48 @@ const SHOWCASE_STAGES_BY_MODEL: Record<ProductId, ShowcaseStage[]> = {
       note: 'Encaixe reforçado · Suporte para calças · Durabilidade diária',
     },
   ],
+  plastico: [
+    {
+      id: 'plastico-gancho',
+      tab: 'Gancho',
+      step: '01 / 04',
+      src: '/assets/aistudio/Gemini_Generated_Image_a9e0726602e4a155_09888d5a.jpeg',
+      alt: 'Close do gancho curvo em plástico preto fosco do cabide CABIDE BOM',
+      title: 'Gancho curvo na mesma cor.',
+      sub: 'Design simples e uniforme em plástico preto fosco, pronto para organizar o varão no dia a dia.',
+      note: 'Acabamento fosco · Visual limpo · Uso diário',
+    },
+    {
+      id: 'plastico-encaixes',
+      tab: 'Encaixes',
+      step: '02 / 04',
+      src: '/assets/aistudio/Gemini_Generated_Image_a9e0726602e4a155__1__74ffe637.jpeg',
+      alt: 'Detalhe dos encaixes laterais no ombro e na ponta da barra do cabide de plástico preto',
+      title: 'Encaixes laterais para alças.',
+      sub: 'Pequenos encaixes nos ombros e nas pontas laterais que ajudam a manter alcinhas e peças leves no lugar.',
+      note: 'Um encaixe de cada lado · Ideal para alcinhas',
+    },
+    {
+      id: 'plastico-leveza',
+      tab: 'Em uso',
+      step: '03 / 04',
+      src: '/assets/aistudio/Gemini_Generated_Image_5d290af9f6dfe636_0e6e988c.jpeg',
+      alt: 'Cabides de plástico preto fosco em uso no varão com camisa leve e blusa de alcinha',
+      title: 'Leve e prático.',
+      sub: 'Fácil de manusear e indicado para roupas leves, como camisas e camisetas do cotidiano.',
+      note: 'Fino e leve · Camisas e camisetas · Dia a dia',
+    },
+    {
+      id: 'plastico-barra',
+      tab: 'Barra',
+      step: '04 / 04',
+      src: '/assets/aistudio/Gemini_Generated_Image_2fd02705966e5940_dd02bcc9.jpeg',
+      alt: 'Vista completa do cabide de plástico preto com barra inferior reta para calças e saias leves',
+      title: 'Barra inferior reta.',
+      sub: 'Travessa reta pensada para pendurar calças e saias leves junto às demais peças do guarda-roupa.',
+      note: 'Barra reta · Calças e saias · Prático',
+    },
+  ],
 };
 
 const formatBRL = (value: number) =>
@@ -362,6 +468,7 @@ export default function App() {
   const [adminOpen, setAdminOpen] = useState<boolean>(false);
   const [cancelOrderOpen, setCancelOrderOpen] = useState<boolean>(false);
   const [myOrdersOpen, setMyOrdersOpen] = useState<boolean>(false);
+  const [mobileMenuOpen, setMobileMenuOpen] = useState<boolean>(false);
   const [authToken, setAuthToken] = useState<string>('');
   const [authRole, setAuthRole] = useState<AuthRole>(null);
   const [currentUser, setCurrentUser] = useState<CustomerUser | null>(null);
@@ -403,7 +510,9 @@ export default function App() {
       return parsed.filter(
         (it) =>
           it &&
-          (it.productId === 'veludo' || it.productId === 'madeira') &&
+          (it.productId === 'veludo' ||
+            it.productId === 'madeira' ||
+            it.productId === 'plastico') &&
           typeof it.kitId === 'string' &&
           Number.isInteger(it.qty) &&
           it.qty > 0
@@ -454,6 +563,22 @@ export default function App() {
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
   }, [theme]);
+
+  useEffect(() => {
+    if (!mobileMenuOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setMobileMenuOpen(false);
+    };
+    const onResize = () => {
+      if (window.innerWidth > 768) setMobileMenuOpen(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('resize', onResize);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('resize', onResize);
+    };
+  }, [mobileMenuOpen]);
 
   useEffect(() => {
     if (hasSavedStoreConfig()) return;
@@ -1105,53 +1230,11 @@ export default function App() {
   };
 
   const generalWhatsappUrl = buildWhatsAppOrderUrl(
-    'Olá! Vim pelo site da CABIDE BOM e gostaria de fazer um pedido pelo WhatsApp.',
+    'Olá! Vim pelo site da CABIDE BOM e preciso de suporte.',
     storeConfig.whatsapp
   );
 
-  const heroWhatsappUrl = buildWhatsAppOrderUrl(
-    `Olá! Vim pelo site da CABIDE BOM e quero fazer um pedido de ${heroProduct.name} pelo WhatsApp.`,
-    storeConfig.whatsapp
-  );
-
-  const getFlashDealWhatsappUrl = (deal: FlashDeal) =>
-    buildWhatsAppOrderUrl(
-      `Olá! Quero aproveitar a Oferta Relâmpago da CABIDE BOM:\n` +
-        `• Produto: ${deal.name}\n` +
-        `• Kit: ${deal.kitLabel}\n` +
-        `• Valor promocional: ${formatBRL(deal.price)} (${deal.discountPct}% OFF)\n` +
-        `Gostaria de finalizar meu pedido por aqui.`,
-      storeConfig.whatsapp
-    );
-
-  const WHATSAPP_SUPPORT_NOTE =
-    'Atualizações do pedido pelo WhatsApp • Suporte 24 horas';
-
-  const getProductWhatsappUrl = (product: ProductDef) => {
-    const starterKit = product.kits[0];
-    return buildWhatsAppOrderUrl(
-      `Olá! Vim pelo site da CABIDE BOM e quero fazer um pedido:\n` +
-        `• Produto: ${product.name}\n` +
-        `• Kit: ${starterKit.label} (${starterKit.units} unidades)\n` +
-        `• Valor: ${formatBRL(starterKit.price)}\n` +
-        `Gostaria de finalizar meu pedido por aqui.`,
-      storeConfig.whatsapp
-    );
-  };
-
-  const selectedWhatsappUrl = buildWhatsAppOrderUrl(
-    `Olá! Vim pelo site da CABIDE BOM e gostaria de fazer meu pedido:\n` +
-      `• Produto: ${selectedProduct.name}\n` +
-      `• Kit: ${selectedKit.label}\n` +
-      `• Quantidade: ${configQty} ${configQty === 1 ? 'kit' : 'kits'} (${selectedTotalUnits} cabides)\n` +
-      `• Valor total: ${formatBRL(selectedTotalPrice)}${
-        activeSelectedFlashDeal
-          ? ` (Oferta Relâmpago -${activeSelectedFlashDeal.discountPct}%)`
-          : ''
-      }\n` +
-      `Pode me passar as orientações para finalizar?`,
-    storeConfig.whatsapp
-  );
+  const ORDER_TRACKING_NOTE = 'Acompanhe seu pedido em Meus pedidos';
 
   const displayCnpj = storeConfig.cnpj || '66.336.797/0001-00';
 
@@ -1254,14 +1337,206 @@ export default function App() {
               target="_blank"
               rel="noopener noreferrer"
               className="header-action header-whatsapp-action"
-              aria-label={`Fazer pedido pelo WhatsApp ${displayWhatsApp}`}
+              aria-label={`Suporte pelo WhatsApp ${displayWhatsApp}`}
             >
               <WhatsAppIcon size={15} />
-              <span>Pedir no WhatsApp</span>
+              <span>Suporte</span>
             </a>
+          </div>
+
+          <div className="header-mobile-controls">
+            <a
+              href={generalWhatsappUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="header-mobile-icon-btn is-whatsapp"
+              aria-label={`Suporte pelo WhatsApp ${displayWhatsApp}`}
+            >
+              <WhatsAppIcon size={18} />
+            </a>
+
+            <button
+              type="button"
+              className="header-mobile-icon-btn header-mobile-bag-btn"
+              onClick={() => {
+                setMobileMenuOpen(false);
+                setBagOpen(true);
+              }}
+              aria-label={`Abrir carrinho (${bagItemCount} itens)`}
+            >
+              <svg
+                width="18"
+                height="18"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                <path d="M6 2L3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4z" />
+                <line x1="3" y1="6" x2="21" y2="6" />
+                <path d="M16 10a4 4 0 0 1-8 0" />
+              </svg>
+              {bagItemCount > 0 && (
+                <span className="mobile-bag-badge tabular">{bagItemCount}</span>
+              )}
+            </button>
+
+            <button
+              type="button"
+              className="header-mobile-icon-btn header-menu-toggle"
+              onClick={() => setMobileMenuOpen((prev) => !prev)}
+              aria-expanded={mobileMenuOpen}
+              aria-controls="mobile-menu-panel"
+              aria-label={mobileMenuOpen ? 'Fechar menu' : 'Abrir menu'}
+            >
+              {mobileMenuOpen ? (
+                <svg
+                  width="20"
+                  height="20"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  aria-hidden="true"
+                >
+                  <line x1="6" y1="6" x2="18" y2="18" />
+                  <line x1="18" y1="6" x2="6" y2="18" />
+                </svg>
+              ) : (
+                <svg
+                  width="20"
+                  height="20"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  aria-hidden="true"
+                >
+                  <line x1="4" y1="7" x2="20" y2="7" />
+                  <line x1="4" y1="12" x2="20" y2="12" />
+                  <line x1="4" y1="17" x2="20" y2="17" />
+                </svg>
+              )}
+            </button>
           </div>
         </div>
       </header>
+
+      {mobileMenuOpen && (
+        <>
+          <div
+            className="mobile-menu-backdrop"
+            onClick={() => setMobileMenuOpen(false)}
+            aria-hidden="true"
+          />
+          <nav
+            id="mobile-menu-panel"
+            className="mobile-menu-panel"
+            aria-label="Menu mobile"
+          >
+            <div className="mobile-menu-links">
+              <a
+                href="#colecao"
+                className="mobile-menu-link"
+                onClick={() => setMobileMenuOpen(false)}
+              >
+                Coleção
+              </a>
+              <a
+                href="#detalhes"
+                className="mobile-menu-link"
+                onClick={() => setMobileMenuOpen(false)}
+              >
+                Detalhes
+              </a>
+              <a
+                href="#video"
+                className="mobile-menu-link"
+                onClick={() => setMobileMenuOpen(false)}
+              >
+                Vídeo
+              </a>
+              <a
+                href="#kits"
+                className="mobile-menu-link"
+                onClick={() => setMobileMenuOpen(false)}
+              >
+                Kits
+              </a>
+              <a
+                href="#avaliacoes"
+                className="mobile-menu-link"
+                onClick={() => setMobileMenuOpen(false)}
+              >
+                Avaliações
+              </a>
+            </div>
+
+            <div className="mobile-menu-divider" />
+
+            <div className="mobile-menu-actions">
+              <button
+                type="button"
+                className="mobile-menu-action-btn"
+                onClick={() => {
+                  setMobileMenuOpen(false);
+                  setAccountOpen(true);
+                }}
+              >
+                {authRole === 'customer' && currentUser
+                  ? `Minha conta (${currentUser.fullName.split(/\s+/)[0]})`
+                  : 'Entrar ou criar conta'}
+              </button>
+              <button
+                type="button"
+                className="mobile-menu-action-btn"
+                onClick={() => {
+                  setMobileMenuOpen(false);
+                  setMyOrdersOpen(true);
+                }}
+              >
+                Meus pedidos
+              </button>
+              <button
+                type="button"
+                className="mobile-menu-action-btn"
+                onClick={() => {
+                  setMobileMenuOpen(false);
+                  setReviewOpen(true);
+                }}
+              >
+                Avaliar produto
+              </button>
+              <button
+                type="button"
+                className="mobile-menu-action-btn"
+                onClick={() => {
+                  setMobileMenuOpen(false);
+                  setCancelOrderOpen(true);
+                }}
+              >
+                Cancelar pedido
+              </button>
+              <a
+                href={generalWhatsappUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="btn btn-primary btn-whatsapp mobile-menu-wa-btn"
+                onClick={() => setMobileMenuOpen(false)}
+                aria-label={`Suporte pelo WhatsApp ${displayWhatsApp}`}
+              >
+                <WhatsAppIcon size={17} />
+                <span>Suporte</span>
+              </a>
+            </div>
+          </nav>
+        </>
+      )}
 
       <main>
         {/* SEÇÃO 1: Hero Assimétrico */}
@@ -1283,16 +1558,6 @@ export default function App() {
               <p className="hero-sub">{heroProduct.heroSub}</p>
 
               <div className="hero-actions dual-cta-row">
-                <a
-                  href={heroWhatsappUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="btn btn-primary btn-whatsapp"
-                  onClick={() => trackWhatsAppClick(heroProduct.id)}
-                >
-                  <WhatsAppIcon size={18} />
-                  <span>Fazer pedido pelo WhatsApp</span>
-                </a>
                 <button
                   type="button"
                   className="btn btn-primary btn-site-buy"
@@ -1313,11 +1578,11 @@ export default function App() {
                     <line x1="3" y1="6" x2="21" y2="6" />
                     <path d="M16 10a4 4 0 0 1-8 0" />
                   </svg>
-                  <span>Comprar pelo site</span>
+                  <span>Comprar agora</span>
                 </button>
               </div>
               <p className="wa-support-note wa-support-note-left">
-                {WHATSAPP_SUPPORT_NOTE}
+                {ORDER_TRACKING_NOTE}
               </p>
 
               <div className="hero-voice-row">
@@ -1327,7 +1592,7 @@ export default function App() {
               <div className="hero-meta">
                 <span>A partir de {formatBRL(49.9)}</span>
                 <span aria-hidden="true">·</span>
-                <span>Pedido direto no WhatsApp {displayWhatsApp}</span>
+                <span>Compra segura pelo site</span>
                 <span aria-hidden="true">·</span>
                 <span className="tabular">CNPJ {displayCnpj}</span>
               </div>
@@ -1341,7 +1606,9 @@ export default function App() {
                   alt={
                     heroProduct.id === 'veludo'
                       ? 'Cabide de Veludo Preto antideslizante slim CABIDE BOM com gancho metálico cromado, cavas para alças e barra para calças'
-                      : 'Cabide de Madeira Natural maciça envernizada CABIDE BOM com gancho metálico cromado, cavas laterais e barra para calças'
+                      : heroProduct.id === 'madeira'
+                      ? 'Cabide de Madeira Natural maciça envernizada CABIDE BOM com gancho metálico cromado, cavas laterais e barra para calças'
+                      : 'Cabide de Plástico Preto fosco leve e prático CABIDE BOM com gancho curvo, encaixes laterais para alças e barra inferior reta'
                   }
                   className="hanger-hero-img"
                   width={937}
@@ -1384,21 +1651,19 @@ export default function App() {
           <FlashSaleSection
             deals={liveFlashDeals}
             endsAt={flashSale.endsAt}
-            getDealUrl={getFlashDealWhatsappUrl}
-            onDealClick={() => trackWhatsAppClick('oferta_relampago')}
             onBuyOnSite={(deal) => addToBag(deal.productId, deal.kitId, 1)}
             onExpired={() => setFlashNowMs(Date.now())}
           />
         )}
 
-        {/* COLEÇÃO: Os 2 Modelos CABIDE BOM lado a lado */}
+        {/* COLEÇÃO: Os 3 Modelos CABIDE BOM lado a lado */}
         <section id="colecao" className="collection-section">
           <div className="container">
-            <h2 className="section-title">Cabides de veludo slim e madeira maciça.</h2>
+            <h2 className="section-title">Veludo slim, madeira maciça e plástico preto.</h2>
             <p className="section-sub">
-              Escolha o kit de cabides ideal para o seu guarda-roupa: cabide
-              antideslizante de veludo para peças leves e madeira natural maciça
-              para casacos, blazers e ternos estruturados.
+              Escolha o kit ideal para cada tipo de peça: veludo para roupas
+              que escorregam, madeira maciça para blazers e casacos, e plástico
+              preto leve e prático para camisas e camisetas do dia a dia.
             </p>
 
             <div className="collection-grid">
@@ -1412,7 +1677,9 @@ export default function App() {
                         alt={
                           product.id === 'veludo'
                             ? 'Kit de cabide de veludo preto antideslizante slim com gancho cromado e barra para calças — CABIDE BOM'
-                            : 'Kit de cabide de madeira natural maciça envernizada com gancho cromado e barra para calças — CABIDE BOM'
+                            : product.id === 'madeira'
+                            ? 'Kit de cabide de madeira natural maciça envernizada com gancho cromado e barra para calças — CABIDE BOM'
+                            : 'Kit de cabide de plástico preto fosco leve e prático com gancho curvo, encaixes laterais e barra reta — CABIDE BOM'
                         }
                         className={`product-card-img is-${product.id}`}
                       />
@@ -1432,17 +1699,6 @@ export default function App() {
                         </div>
                         <div className="product-card-cta-wrap">
                           <div className="dual-cta-row">
-                            <a
-                              href={getProductWhatsappUrl(product)}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="btn btn-primary btn-whatsapp"
-                              onClick={() => trackWhatsAppClick(product.id)}
-                              aria-label={`Fazer pedido de ${product.name} pelo WhatsApp`}
-                            >
-                              <WhatsAppIcon size={16} />
-                              <span>Fazer pedido pelo WhatsApp</span>
-                            </a>
                             <button
                               type="button"
                               className="btn btn-primary btn-site-buy"
@@ -1464,10 +1720,10 @@ export default function App() {
                                 <line x1="3" y1="6" x2="21" y2="6" />
                                 <path d="M16 10a4 4 0 0 1-8 0" />
                               </svg>
-                              <span>Comprar pelo site</span>
+                              <span>Comprar agora</span>
                             </button>
                           </div>
-                          <p className="wa-support-note">{WHATSAPP_SUPPORT_NOTE}</p>
+                          <p className="wa-support-note">{ORDER_TRACKING_NOTE}</p>
                         </div>
                       </div>
                     </div>
@@ -1519,7 +1775,12 @@ export default function App() {
                   <div className="showcase-split">
                     <div className="showcase-text">
                       <p className="showcase-step">
-                        {detailModel === 'madeira' ? 'Madeira Natural' : 'Veludo Preto'} · {stage.step}
+                        {detailModel === 'madeira'
+                          ? 'Madeira Natural'
+                          : detailModel === 'plastico'
+                          ? 'Plástico Preto'
+                          : 'Veludo Preto'}{' '}
+                        · {stage.step}
                       </p>
                       <h2 className="caption-title">{stage.title}</h2>
                       <p className="caption-sub">{stage.sub}</p>
@@ -1545,7 +1806,13 @@ export default function App() {
             <div
               className="showcase-nav"
               role="tablist"
-              aria-label={`Detalhes do cabide de ${detailModel === 'madeira' ? 'madeira natural' : 'veludo preto'}`}
+              aria-label={`Detalhes do cabide de ${
+                detailModel === 'madeira'
+                  ? 'madeira natural'
+                  : detailModel === 'plastico'
+                  ? 'plástico preto'
+                  : 'veludo preto'
+              }`}
             >
               {activeStages.map((stage, i) => (
                 <button
@@ -1833,7 +2100,7 @@ export default function App() {
                     </div>
                   </article>
                 </>
-              ) : (
+              ) : showcaseModel === 'madeira' ? (
                 <>
                   <article className="bento-tile bento-tall reveal-tile">
                     <div
@@ -1947,6 +2214,59 @@ export default function App() {
                         </p>
                       </div>
                       <span className="bento-spec-text">44 cm · 1,2 cm</span>
+                    </div>
+                  </article>
+                </>
+              ) : (
+                <>
+                  <article className="bento-tile bento-tall is-photo-tile reveal-tile">
+                    <img
+                      src="/assets/aistudio/Gemini_Generated_Image_5d290af9f6dfe636_0e6e988c.jpeg"
+                      alt="Cabides de Plástico Preto fosco em uso no varão de madeira com camisa leve e blusa de alcinha"
+                      className="bento-photo-bg"
+                    />
+                    <div className="bento-photo-scrim" aria-hidden="true" />
+                    <div className="bento-footer is-on-photo">
+                      <div>
+                        <h3 className="bento-title">Cabide de Plástico Preto</h3>
+                        <p className="bento-sub">
+                          Leve e prático, em acabamento fosco, indicado para roupas leves como camisas e camisetas
+                        </p>
+                      </div>
+                    </div>
+                  </article>
+
+                  <article className="bento-tile bento-top is-photo-tile reveal-tile">
+                    <img
+                      src="/assets/aistudio/Gemini_Generated_Image_a9e0726602e4a155__1__74ffe637.jpeg"
+                      alt="Detalhe dos encaixes laterais e barra inferior reta do cabide de plástico preto"
+                      className="bento-photo-bg"
+                    />
+                    <div className="bento-photo-scrim" aria-hidden="true" />
+                    <div className="bento-footer is-on-photo">
+                      <div>
+                        <h3 className="bento-title">Barra reta e encaixes para alças</h3>
+                        <p className="bento-sub">
+                          Barra inferior reta para calças e saias e encaixes laterais para alças
+                        </p>
+                      </div>
+                    </div>
+                  </article>
+
+                  <article className="bento-tile bento-bottom reveal-tile">
+                    <canvas
+                      ref={specsCanvasRef}
+                      className="specs-canvas"
+                      aria-hidden="true"
+                    />
+                    <div className="bento-footer">
+                      <div>
+                        <h3 className="bento-title">Simples para o dia a dia</h3>
+                        <p className="bento-sub">
+                          Gancho curvo na mesma cor e corpo fino para roupas leves
+                        </p>
+                      </div>
+                      <span className="bento-spec-text">~40 cm · Fosco</span>
                     </div>
                   </article>
                 </>
@@ -2162,28 +2482,12 @@ export default function App() {
                 <div className="spec-row">
                   <span className="spec-key">Como pedir</span>
                   <span className="spec-val">
-                    Atendimento e venda pelo WhatsApp {displayWhatsApp}
+                    Compra direta pelo site (Pix ou boleto)
                   </span>
                 </div>
               </div>
 
               <div className="dual-cta-row">
-                <a
-                  href={selectedWhatsappUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="btn btn-primary btn-whatsapp"
-                  onClick={() =>
-                    trackWhatsAppClick(
-                      activeSelectedFlashDeal ? 'oferta_relampago' : selectedProduct.id
-                    )
-                  }
-                >
-                  <WhatsAppIcon size={17} />
-                  <span>
-                    Fazer pedido pelo WhatsApp
-                  </span>
-                </a>
                 <button
                   type="button"
                   className="btn btn-primary btn-site-buy"
@@ -2205,12 +2509,12 @@ export default function App() {
                     <path d="M16 10a4 4 0 0 1-8 0" />
                   </svg>
                   <span>
-                    Comprar pelo site — {formatBRL(selectedTotalPrice)}
+                    Comprar agora — {formatBRL(selectedTotalPrice)}
                   </span>
                 </button>
               </div>
               <p className="wa-support-note">
-                {WHATSAPP_SUPPORT_NOTE}
+                {ORDER_TRACKING_NOTE}
               </p>
 
               <div
@@ -2300,17 +2604,17 @@ export default function App() {
               Como funciona o rastreio e o envio?
             </h2>
             <p className="section-sub">
-              Todo o acompanhamento do seu pedido acontece direto no WhatsApp{' '}
-              {displayWhatsApp}, com atendimento rápido e transparente.
+              Acompanhe seu pedido em Meus pedidos, direto aqui no site, com
+              status e código de rastreio atualizados.
             </p>
 
             <div className="shipping-info-grid">
               <article className="shipping-step-card">
                 <span className="shipping-step-num">01</span>
-                <h3 className="shipping-step-title">Pedido pelo WhatsApp</h3>
+                <h3 className="shipping-step-title">Pedido pelo site</h3>
                 <p className="shipping-step-desc">
                   Escolha o modelo e a quantidade de cabides e finalize seu pedido
-                  diretamente na conversa com nossa equipe.
+                  direto aqui no site com pagamento via Pix ou boleto.
                 </p>
               </article>
 
@@ -2319,25 +2623,26 @@ export default function App() {
                 <h3 className="shipping-step-title">Preparação e envio</h3>
                 <p className="shipping-step-desc">
                   Após a confirmação, embalamos seus cabides com proteção e
-                  realizamos o despacho com frete grátis para todo o Brasil.
+                  despachamos para todo o Brasil (frete grátis em veludo e madeira;
+                  no plástico preto o frete é calculado no carrinho).
                 </p>
               </article>
 
               <article className="shipping-step-card">
                 <span className="shipping-step-num">03</span>
-                <h3 className="shipping-step-title">Rastreio em tempo real</h3>
+                <h3 className="shipping-step-title">Rastreio em Meus pedidos</h3>
                 <p className="shipping-step-desc">
-                  Assim que o pacote é postado, você recebe o código de rastreio e
-                  cada atualização de entrega direto no seu WhatsApp.
+                  Assim que o pacote é postado, você acompanha o status e o código
+                  de rastreio direto em Meus pedidos, aqui no site.
                 </p>
               </article>
 
               <article className="shipping-step-card">
                 <span className="shipping-step-num">04</span>
-                <h3 className="shipping-step-title">Suporte 24 horas</h3>
+                <h3 className="shipping-step-title">Suporte</h3>
                 <p className="shipping-step-desc">
-                  Precisa consultar prazo, endereço ou troca? Nosso suporte pelo
-                  WhatsApp {displayWhatsApp} está disponível 24 horas.
+                  Precisa tirar dúvidas sobre prazo, endereço ou troca? Fale com
+                  nosso suporte pelo WhatsApp {displayWhatsApp}.
                 </p>
               </article>
             </div>
@@ -2383,6 +2688,20 @@ export default function App() {
                   Cabide de Madeira Natural em uso
                 </figcaption>
               </figure>
+
+              <figure className="peace-photo-card">
+                <div className="peace-photo-frame">
+                  <img
+                    src="/assets/aistudio/Gemini_Generated_Image_5d290af9f6dfe636_0e6e988c.jpeg"
+                    alt="Cabide de Plástico Preto CABIDE BOM em uso no guarda-roupa com camisa leve e blusa de alcinha"
+                    className="peace-photo-img"
+                    loading="lazy"
+                  />
+                </div>
+                <figcaption className="peace-photo-caption">
+                  Cabide de Plástico Preto em uso
+                </figcaption>
+              </figure>
             </div>
 
             <div className="peace-points">
@@ -2391,7 +2710,7 @@ export default function App() {
                   <WhatsAppIcon size={20} />
                 </span>
                 <p className="peace-point-text">
-                  Tire suas dúvidas pelo WhatsApp antes de comprar.
+                  Dúvidas antes de comprar? Fale com nosso suporte.
                 </p>
               </div>
 
@@ -2414,7 +2733,7 @@ export default function App() {
                   </svg>
                 </span>
                 <p className="peace-point-text">
-                  Acompanhe seu pedido pelo WhatsApp.
+                  Acompanhe seu pedido em Meus pedidos.
                 </p>
               </div>
 
@@ -2446,9 +2765,10 @@ export default function App() {
                 target="_blank"
                 rel="noopener noreferrer"
                 className="btn btn-primary btn-whatsapp"
+                aria-label={`Suporte pelo WhatsApp ${displayWhatsApp}`}
               >
                 <WhatsAppIcon size={17} />
-                <span>Tirar dúvidas no WhatsApp {displayWhatsApp}</span>
+                <span>Suporte</span>
               </a>
             </div>
           </div>
@@ -2467,7 +2787,7 @@ export default function App() {
         <div className="container footer-inner">
           <div className="footer-left">
             <span className="footer-brand">CABIDE BOM</span>
-            <span>Veludo Preto e Madeira Natural</span>
+            <span>Veludo Preto, Madeira Natural e Plástico Preto</span>
             <span className="footer-cnpj tabular">CNPJ {displayCnpj}</span>
           </div>
           <div className="footer-right">
@@ -2476,8 +2796,9 @@ export default function App() {
               target="_blank"
               rel="noopener noreferrer"
               className="footer-config-btn"
+              aria-label={`Suporte pelo WhatsApp ${displayWhatsApp}`}
             >
-              WhatsApp {displayWhatsApp}
+              Suporte
             </a>
             <button
               type="button"
@@ -2523,20 +2844,6 @@ export default function App() {
           </span>
         </div>
         <div className="mobile-buy-actions">
-          <a
-            href={selectedWhatsappUrl}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="btn btn-primary btn-whatsapp"
-            onClick={() =>
-              trackWhatsAppClick(
-                activeSelectedFlashDeal ? 'oferta_relampago' : selectedProduct.id
-              )
-            }
-          >
-            <WhatsAppIcon size={15} />
-            <span>WhatsApp</span>
-          </a>
           <button
             type="button"
             className="btn btn-primary btn-site-buy"

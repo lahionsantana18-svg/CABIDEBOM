@@ -1,8 +1,9 @@
-export type WhatsAppClickProduct = 'veludo' | 'madeira' | 'oferta_relampago';
+export type WhatsAppClickProduct = 'veludo' | 'madeira' | 'plastico' | 'oferta_relampago';
 
 export interface WhatsAppSummaryBucket {
   veludo: number;
   madeira: number;
+  plastico: number;
   oferta_relampago: number;
   total: number;
 }
@@ -28,7 +29,7 @@ export interface FlashSaleConfig {
 }
 
 export interface ShippingPackageSpec {
-  productId: 'veludo' | 'madeira';
+  productId: 'veludo' | 'madeira' | 'plastico';
   productName: string;
   kitId: string;
   label: string;

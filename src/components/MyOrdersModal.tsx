@@ -539,7 +539,7 @@ export default function MyOrdersModal({
                       ? 'Recebemos seu cancelamento e vamos devolver o valor pago por Pix para a chave informada. Assim que concluirmos a transferência, atualizaremos aqui.'
                       : order.cancellationStatus === 'refunded'
                       ? 'Este pedido foi cancelado e o reembolso por Pix foi concluído para a chave informada.'
-                      : 'Este pedido foi cancelado. Se tiver qualquer dúvida, fale com a gente pelo WhatsApp.'}
+                      : 'Este pedido foi cancelado. Se tiver qualquer dúvida, fale com nosso suporte.'}
                   </p>
                 </div>
               )}
@@ -750,8 +750,9 @@ export default function MyOrdersModal({
               target="_blank"
               rel="noopener noreferrer"
               className="my-order-whatsapp-link"
+              aria-label={`Suporte pelo WhatsApp ${displayWhatsApp}`}
             >
-              Fale no WhatsApp ({displayWhatsApp})
+              Suporte
             </a>
           </div>
         </div>

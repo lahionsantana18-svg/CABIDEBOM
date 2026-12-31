@@ -154,6 +154,15 @@ export default function ReviewsSection({
             >
               Madeira Natural ({stats.byProduct.madeira.count})
             </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={filter === 'plastico'}
+              className={`seg-btn${filter === 'plastico' ? ' is-active' : ''}`}
+              onClick={() => setFilter('plastico')}
+            >
+              Plástico Preto ({stats.byProduct.plastico.count})
+            </button>
           </div>
         </div>
 
@@ -180,7 +189,11 @@ export default function ReviewsSection({
               {filter === 'all'
                 ? 'Seja o primeiro a avaliar.'
                 : `Nenhuma avaliação de ${
-                    filter === 'veludo' ? 'Veludo Preto' : 'Madeira Natural'
+                    filter === 'veludo'
+                      ? 'Veludo Preto'
+                      : filter === 'madeira'
+                      ? 'Madeira Natural'
+                      : 'Plástico Preto'
                   } ainda.`}
             </h3>
             <p className="reviews-empty-text">

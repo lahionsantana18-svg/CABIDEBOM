@@ -1281,6 +1281,11 @@ export default function AdminMelhorEnvioTab({
             <option value="madeira:madeira-12">Madeira Natural · Kit 12 un</option>
             <option value="madeira:madeira-24">Madeira Natural · Kit 24 un</option>
             <option value="madeira:madeira-50">Madeira Natural · Kit 50 un</option>
+            <option value="plastico:plastico-10">Plástico Preto · Kit 10 un</option>
+            <option value="plastico:plastico-20">Plástico Preto · Kit 20 un</option>
+            <option value="plastico:plastico-30">Plástico Preto · Kit 30 un</option>
+            <option value="plastico:plastico-50">Plástico Preto · Kit 50 un</option>
+            <option value="plastico:plastico-100">Plástico Preto · Kit 100 un</option>
           </select>
           <input
             type="number"

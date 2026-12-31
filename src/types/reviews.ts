@@ -1,4 +1,4 @@
-export type ReviewProductId = 'veludo' | 'madeira';
+export type ReviewProductId = 'veludo' | 'madeira' | 'plastico';
 
 export interface OrderItemSummary {
   productId: ReviewProductId;
@@ -72,6 +72,7 @@ export const EMPTY_REVIEW_STATS: ReviewStats = {
   byProduct: {
     veludo: { count: 0, average: 0 },
     madeira: { count: 0, average: 0 },
+    plastico: { count: 0, average: 0 },
   },
 };
 

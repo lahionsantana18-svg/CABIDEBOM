@@ -8,7 +8,7 @@ export interface SeoProductKit {
 }
 
 export interface SeoProductEntry {
-  id: 'veludo' | 'madeira';
+  id: 'veludo' | 'madeira' | 'plastico';
   name: string;
   description: string;
   image: string;
@@ -17,7 +17,7 @@ export interface SeoProductEntry {
 
 interface SeoHeadProps {
   activeSection: string;
-  selectedProductId: 'veludo' | 'madeira';
+  selectedProductId: 'veludo' | 'madeira' | 'plastico';
   products: SeoProductEntry[];
 }
 
@@ -65,24 +65,34 @@ function upsertCanonical(href: string): void {
 
 function getRouteMeta(
   section: string,
-  selectedProductId: 'veludo' | 'madeira',
+  selectedProductId: 'veludo' | 'madeira' | 'plastico',
   origin: string
 ): RouteMeta {
   const veludoImg = toAbsoluteUrl(origin, '/assets/cabide/cabide-hero.png');
   const madeiraImg = toAbsoluteUrl(origin, '/assets/cabide/cabide-madeira.png');
+  const plasticoImg = toAbsoluteUrl(origin, '/assets/cabide/cabide-plastico.png');
   const isMadeira = selectedProductId === 'madeira';
+  const isPlastico = selectedProductId === 'plastico';
 
   switch (section) {
     case '#colecao':
       return {
-        title: 'Cabides de Veludo Slim e Madeira — CABIDE BOM',
+        title: 'Cabides de Veludo, Madeira e Plástico Preto — CABIDE BOM',
         description:
-          'Compare nossos dois modelos de cabides organizadores: veludo preto antideslizante slim e madeira natural maciça. Escolha o kit ideal para seu closet.',
+          'Compare nossos três modelos de cabides organizadores: veludo preto slim, madeira natural maciça e plástico preto leve e prático. Escolha o kit ideal.',
         ogType: 'website',
         image: veludoImg,
       };
     case '#detalhes':
-      return isMadeira
+      return isPlastico
+        ? {
+            title: 'Detalhes do Cabide de Plástico Preto — CABIDE BOM',
+            description:
+              'Cabide de plástico preto leve e prático, com acabamento fosco, gancho curvo, barra inferior reta para calças e saias e encaixes laterais para alças.',
+            ogType: 'product',
+            image: plasticoImg,
+          }
+        : isMadeira
         ? {
             title: 'Detalhes do Cabide de Madeira Natural — CABIDE BOM',
             description:
@@ -106,7 +116,15 @@ function getRouteMeta(
         image: veludoImg,
       };
     case '#video':
-      return isMadeira
+      return isPlastico
+        ? {
+            title: 'Cabide de Plástico Preto — CABIDE BOM',
+            description:
+              'Conheça o cabide de plástico preto fosco: leve e prático, indicado para roupas leves como camisas e camisetas, com barra reta e encaixes para alças.',
+            ogType: 'product',
+            image: plasticoImg,
+          }
+        : isMadeira
         ? {
             title: 'Cabide de Madeira Natural 360° — CABIDE BOM',
             description:
@@ -122,7 +140,15 @@ function getRouteMeta(
             image: veludoImg,
           };
     case '#kits':
-      return isMadeira
+      return isPlastico
+        ? {
+            title: 'Kit Cabide de Plástico Preto (10 a 100 un) — CABIDE BOM',
+            description:
+              'Escolha seu kit de cabides de plástico preto fosco com 10, 20, 30, 50 ou 100 unidades. Leve e prático para camisas, camisetas e roupas leves.',
+            ogType: 'product',
+            image: plasticoImg,
+          }
+        : isMadeira
         ? {
             title: 'Kit Cabide de Madeira Natural (6 a 50 un) — CABIDE BOM',
             description:
@@ -141,7 +167,7 @@ function getRouteMeta(
       return {
         title: 'Avaliações de Clientes — CABIDE BOM',
         description:
-          'Confira avaliações publicadas por clientes reais sobre os kits de cabides organizadores de veludo preto e madeira natural da CABIDE BOM.',
+          'Confira avaliações publicadas por clientes reais sobre os kits de cabides organizadores de veludo preto, madeira natural e plástico preto da CABIDE BOM.',
         ogType: 'website',
         image: veludoImg,
       };
@@ -155,9 +181,9 @@ function getRouteMeta(
       };
     default:
       return {
-        title: 'CABIDE BOM — Kit de Cabides de Veludo Slim e Madeira',
+        title: 'CABIDE BOM — Cabides de Veludo, Madeira e Plástico Preto',
         description:
-          'Organize seu guarda-roupa com kits de cabides organizadores CABIDE BOM: veludo preto antideslizante slim e madeira natural maciça. Compre direto no site.',
+          'Organize seu guarda-roupa com kits de cabides CABIDE BOM: veludo preto slim, madeira natural maciça e plástico preto leve e prático. Compre direto no site.',
         ogType: 'website',
         image: veludoImg,
       };
@@ -226,7 +252,9 @@ export default function SeoHead({
         category:
           product.id === 'veludo'
             ? 'Cabide organizador antideslizante slim'
-            : 'Cabide organizador de madeira maciça',
+            : product.id === 'madeira'
+            ? 'Cabide organizador de madeira maciça'
+            : 'Cabide de plástico preto leve e prático',
         brand: {
           '@type': 'Brand',
           name: 'CABIDE BOM',
