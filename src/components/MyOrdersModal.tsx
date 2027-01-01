@@ -30,6 +30,7 @@ interface OrderLookupResult {
   shippingAmount: number | null;
   originalShippingAmount?: number | null;
   shippingRuleLabel?: string | null;
+  shippingCarrier?: string | null;
   total: number;
   canCancel: boolean;
   cancellationStatus: 'cancelled' | 'refund_pending' | 'refunded' | 'resolved' | null;
@@ -689,19 +690,25 @@ export default function MyOrdersModal({
                       </div>
                       <div className="order-total-row">
                         <span>Frete</span>
-                        <span className="tabular">
-                          {order.shippingAmount === 0
-                            ? 'Frete grátis'
-                            : formatBRL(order.shippingAmount)}
+                        <span className="tabular bag-footer-ship-val">
+                          {order.shippingAmount === 0 ? (
+                            <strong className="bag-quote-free">Frete grátis</strong>
+                          ) : (
+                            <span>{formatBRL(order.shippingAmount)}</span>
+                          )}
                           {order.originalShippingAmount &&
                             order.originalShippingAmount > order.shippingAmount + 0.004 && (
                               <span className="bag-quote-old-price">
-                                {' '}
                                 (era {formatBRL(order.originalShippingAmount)})
                               </span>
                             )}
                         </span>
                       </div>
+                      {order.shippingCarrier && (
+                        <p className="bag-footer-carrier-note">
+                          {order.shippingCarrier}
+                        </p>
+                      )}
                       {order.shippingRuleLabel && (
                         <p className="bag-shipping-rule-note">
                           {order.shippingRuleLabel}

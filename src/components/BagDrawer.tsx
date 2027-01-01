@@ -163,7 +163,10 @@ export default function BagDrawer({
     total: number;
     city: string;
     itemsSummary: Array<{ qty: number; productName: string; label: string; price: number }>;
-    shippingLabel: string | null;
+    shippingFee: number;
+    realShipping: number | null;
+    shippingCarrier: string | null;
+    shippingRuleLabel: string | null;
     contentIds: string[];
     totalQty: number;
   } | null>(null);
@@ -239,14 +242,14 @@ export default function BagDrawer({
     [subtotal, shippingFee]
   );
   const hasShippingDiscount = Boolean(
-    hasPlastico &&
-      selectedQuote &&
+    selectedQuote &&
       selectedRealPrice !== null &&
       shippingFee !== null &&
       shippingFee < selectedRealPrice - 0.004
   );
-  const selectedRuleLabel =
-    hasPlastico && selectedQuote?.ruleLabel ? selectedQuote.ruleLabel : '';
+  const selectedRuleLabel = !hasPlastico
+    ? selectedQuote?.ruleLabel || 'Frete grátis para todo o Brasil'
+    : selectedQuote?.ruleLabel || '';
 
   const itemsSignature = useMemo(
     () => items.map((it) => `${it.productId}:${it.kitId}:${it.qty}`).join('|'),
@@ -645,20 +648,15 @@ export default function BagDrawer({
         data.order.shippingRuleLabel.trim()
           ? data.order.shippingRuleLabel.trim()
           : selectedRuleLabel;
-      const confirmedShippingText = selectedQuote
-        ? `${selectedQuote.company} ${selectedQuote.name}${
+      const confirmedCarrierText = selectedQuote
+        ? `${selectedQuote.company} · ${selectedQuote.name}${
             selectedQuote.deliveryTime
               ? ` (${selectedQuote.deliveryTime} dias úteis)`
               : ''
-          } — ${
-            serverShippingFee === 0
-              ? serverRealShipping && serverRealShipping > 0
-                ? `Frete grátis (era ${formatBRL(serverRealShipping)})`
-                : 'Frete grátis'
-              : serverRealShipping && serverRealShipping > serverShippingFee + 0.004
-              ? `${formatBRL(serverShippingFee)} (era ${formatBRL(serverRealShipping)})`
-              : formatBRL(serverShippingFee)
-          }${serverRuleLabel ? ` · ${serverRuleLabel}` : ''}`
+          }`
+        : typeof data.order.shippingCarrier === 'string' &&
+          data.order.shippingCarrier.trim()
+        ? data.order.shippingCarrier.trim()
         : null;
 
       setConfirmedOrder({
@@ -671,7 +669,13 @@ export default function BagDrawer({
           label: it.label,
           price: it.unitPrice,
         })),
-        shippingLabel: confirmedShippingText,
+        shippingFee: serverShippingFee,
+        realShipping:
+          typeof serverRealShipping === 'number' && serverRealShipping > 0
+            ? serverRealShipping
+            : null,
+        shippingCarrier: confirmedCarrierText,
+        shippingRuleLabel: serverRuleLabel || null,
         contentIds: items.map((it) => it.kitId),
         totalQty: totalCount,
       });
@@ -803,11 +807,27 @@ export default function BagDrawer({
                     <span className="tabular">{formatBRL(it.price * it.qty)}</span>
                   </div>
                 ))}
-                {confirmedOrder.shippingLabel && (
-                  <div className="drawer-summary-line">
-                    <span>Transportadora</span>
-                    <span>{confirmedOrder.shippingLabel}</span>
-                  </div>
+                <div className="drawer-summary-line">
+                  <span>Frete</span>
+                  <span className="tabular bag-footer-ship-val">
+                    {confirmedOrder.shippingFee === 0 ? (
+                      <strong className="bag-quote-free">Frete grátis</strong>
+                    ) : (
+                      <span>{formatBRL(confirmedOrder.shippingFee)}</span>
+                    )}
+                    {confirmedOrder.realShipping !== null &&
+                      confirmedOrder.realShipping > confirmedOrder.shippingFee + 0.004 && (
+                        <span className="bag-quote-old-price">
+                          (era {formatBRL(confirmedOrder.realShipping)})
+                        </span>
+                      )}
+                  </span>
+                </div>
+                {confirmedOrder.shippingCarrier && (
+                  <p className="bag-footer-carrier-note">{confirmedOrder.shippingCarrier}</p>
+                )}
+                {confirmedOrder.shippingRuleLabel && (
+                  <p className="bag-shipping-rule-note">{confirmedOrder.shippingRuleLabel}</p>
                 )}
                 <div className="drawer-summary-line">
                   <span>Entrega</span>
@@ -1190,12 +1210,16 @@ export default function BagDrawer({
                     {quotes.map((q) => {
                       const active = selectedQuoteId === q.id;
                       const real = Number(q.realPrice ?? q.price);
-                      const charged =
-                        q.chargedPrice !== null && q.chargedPrice !== undefined
+                      const hasReal = Number.isFinite(real) && real > 0;
+                      const charged = hasPlastico
+                        ? q.chargedPrice !== null && q.chargedPrice !== undefined
                           ? Number(q.chargedPrice)
-                          : real;
-                      const discounted =
-                        hasPlastico && Number.isFinite(real) && charged < real - 0.004;
+                          : real
+                        : 0;
+                      const discounted = hasReal && charged < real - 0.004;
+                      const qRuleLabel =
+                        q.ruleLabel ||
+                        (!hasPlastico ? 'Frete grátis para todo o Brasil' : '');
                       return (
                         <button
                           key={q.id}
@@ -1213,17 +1237,17 @@ export default function BagDrawer({
                               {q.deliveryTime
                                 ? `${q.deliveryTime} dias úteis`
                                 : 'Prazo informado na etiqueta'}
-                              {hasPlastico && q.ruleLabel ? ` · ${q.ruleLabel}` : ''}
+                              {qRuleLabel ? ` · ${qRuleLabel}` : ''}
                             </span>
                           </span>
                           <span className="bag-quote-price-col tabular">
-                            {hasPlastico && charged === 0 ? (
+                            {charged === 0 ? (
                               <span className="bag-quote-price bag-quote-free">
                                 Frete grátis
                               </span>
                             ) : (
                               <span className="bag-quote-price">
-                                {formatBRL(hasPlastico ? charged : 0)}
+                                {formatBRL(charged)}
                               </span>
                             )}
                             {discounted && (
@@ -1364,12 +1388,16 @@ export default function BagDrawer({
                     {quotes.map((q) => {
                       const active = selectedQuoteId === q.id;
                       const real = Number(q.realPrice ?? q.price);
-                      const charged =
-                        q.chargedPrice !== null && q.chargedPrice !== undefined
+                      const hasReal = Number.isFinite(real) && real > 0;
+                      const charged = hasPlastico
+                        ? q.chargedPrice !== null && q.chargedPrice !== undefined
                           ? Number(q.chargedPrice)
-                          : real;
-                      const discounted =
-                        hasPlastico && Number.isFinite(real) && charged < real - 0.004;
+                          : real
+                        : 0;
+                      const discounted = hasReal && charged < real - 0.004;
+                      const qRuleLabel =
+                        q.ruleLabel ||
+                        (!hasPlastico ? 'Frete grátis para todo o Brasil' : '');
                       return (
                         <button
                           key={q.id}
@@ -1387,17 +1415,17 @@ export default function BagDrawer({
                               {q.deliveryTime
                                 ? `${q.deliveryTime} dias úteis`
                                 : 'Prazo informado na etiqueta'}
-                              {hasPlastico && q.ruleLabel ? ` · ${q.ruleLabel}` : ''}
+                              {qRuleLabel ? ` · ${qRuleLabel}` : ''}
                             </span>
                           </span>
                           <span className="bag-quote-price-col tabular">
-                            {hasPlastico && charged === 0 ? (
+                            {charged === 0 ? (
                               <span className="bag-quote-price bag-quote-free">
                                 Frete grátis
                               </span>
                             ) : (
                               <span className="bag-quote-price">
-                                {formatBRL(hasPlastico ? charged : 0)}
+                                {formatBRL(charged)}
                               </span>
                             )}
                             {discounted && (
@@ -1561,39 +1589,46 @@ export default function BagDrawer({
           <div className="drawer-footer">
             <div className="drawer-summary-line">
               <span>Frete</span>
-              <span className={hasPlastico ? 'tabular bag-footer-ship-val' : undefined}>
-                {!hasPlastico
-                  ? selectedQuote
-                    ? `${selectedQuote.company} · Grátis`
-                    : 'Grátis'
-                  : !selectedQuote || shippingFee === null
-                  ? 'Calcule pelo CEP'
-                  : shippingFee === 0
-                  ? (
-                    <>
-                      <strong className="bag-quote-free">Frete grátis</strong>
-                      {hasShippingDiscount && selectedRealPrice !== null && (
-                        <span className="bag-quote-old-price">
-                          {' '}
-                          (era {formatBRL(selectedRealPrice)})
-                        </span>
-                      )}
-                    </>
-                  )
-                  : (
-                    <>
-                      <span>{formatBRL(shippingFee)}</span>
-                      {hasShippingDiscount && selectedRealPrice !== null && (
-                        <span className="bag-quote-old-price">
-                          {' '}
-                          (era {formatBRL(selectedRealPrice)})
-                        </span>
-                      )}
-                    </>
-                  )}
+              <span className="tabular bag-footer-ship-val">
+                {!hasPlastico ? (
+                  <>
+                    <strong className="bag-quote-free">Frete grátis</strong>
+                    {hasShippingDiscount && selectedRealPrice !== null && (
+                      <span className="bag-quote-old-price">
+                        (era {formatBRL(selectedRealPrice)})
+                      </span>
+                    )}
+                  </>
+                ) : !selectedQuote || shippingFee === null ? (
+                  'Calcule pelo CEP'
+                ) : shippingFee === 0 ? (
+                  <>
+                    <strong className="bag-quote-free">Frete grátis</strong>
+                    {hasShippingDiscount && selectedRealPrice !== null && (
+                      <span className="bag-quote-old-price">
+                        (era {formatBRL(selectedRealPrice)})
+                      </span>
+                    )}
+                  </>
+                ) : (
+                  <>
+                    <span>{formatBRL(shippingFee)}</span>
+                    {hasShippingDiscount && selectedRealPrice !== null && (
+                      <span className="bag-quote-old-price">
+                        (era {formatBRL(selectedRealPrice)})
+                      </span>
+                    )}
+                  </>
+                )}
               </span>
             </div>
-            {hasPlastico && selectedRuleLabel && (
+            {selectedQuote && (
+              <p className="bag-footer-carrier-note">
+                {selectedQuote.company}
+                {selectedQuote.name ? ` · ${selectedQuote.name}` : ''}
+              </p>
+            )}
+            {selectedRuleLabel && (
               <p className="bag-shipping-rule-note">{selectedRuleLabel}</p>
             )}
             <div className="drawer-total-row">

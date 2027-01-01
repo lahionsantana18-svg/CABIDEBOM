@@ -3890,6 +3890,26 @@ async function startServer() {
             null,
         };
         computedTotal = Number((itemsSubtotal + shippingFee).toFixed(2));
+      } else if (selectedShipping) {
+        const rawFreeReal = Number(selectedShipping.price);
+        const realForFree =
+          Number.isFinite(rawFreeReal) && rawFreeReal > 0 && rawFreeReal < 5000
+            ? roundMoneyCents(rawFreeReal)
+            : null;
+        validatedShippingSelection = {
+          ...selectedShipping,
+          ...(realForFree !== null
+            ? {
+                price: realForFree,
+                realShipping: realForFree,
+                absorbedShipping: realForFree,
+              }
+            : {}),
+          shippingFee: 0,
+          hasDiscount: realForFree !== null,
+          ruleLabel: 'Frete grátis para todo o Brasil',
+          shippingFeeLabel: 'Frete grátis para todo o Brasil',
+        };
       }
 
       const created = await db.createOrder({
@@ -3923,10 +3943,29 @@ async function startServer() {
         }
       }
 
+      const orderDisplayRealShipping = shippingBreakdown
+        ? shippingBreakdown.realShipping
+        : typeof validatedShippingSelection?.realShipping === 'number' &&
+          validatedShippingSelection.realShipping > 0
+        ? validatedShippingSelection.realShipping
+        : null;
+      const orderDisplayRuleLabel = shippingBreakdown
+        ? shippingBreakdown.ruleLabel
+        : !hasPlastico
+        ? 'Frete grátis para todo o Brasil'
+        : null;
+      const orderDisplayCarrier = validatedShippingSelection
+        ? `${sanitizeText(validatedShippingSelection.company, 60)} ${sanitizeText(
+            validatedShippingSelection.name,
+            60
+          )}`.trim() || null
+        : null;
+
       const orderSummary = {
         ...(await buildOrderSummaryAsync(created)),
         shippingFee,
         shippingFeeLabel,
+        shippingCarrier: orderDisplayCarrier,
         ...(shippingBreakdown
           ? {
               realShipping: shippingBreakdown.realShipping,
@@ -3934,6 +3973,15 @@ async function startServer() {
               shippingRuleLabel: shippingBreakdown.ruleLabel,
               shippingHasDiscount: shippingBreakdown.hasDiscount,
               shippingIsSp: shippingBreakdown.isSp,
+            }
+          : !hasPlastico
+          ? {
+              realShipping: orderDisplayRealShipping,
+              absorbedShipping: orderDisplayRealShipping,
+              shippingRuleLabel: orderDisplayRuleLabel,
+              shippingHasDiscount: Boolean(
+                orderDisplayRealShipping && orderDisplayRealShipping > 0
+              ),
             }
           : {}),
       };
@@ -4041,6 +4089,10 @@ async function startServer() {
               orderCode: code,
               items,
               total: emailTotal,
+              shippingAmount: shippingFee,
+              originalShippingAmount: orderDisplayRealShipping,
+              shippingRuleLabel: orderDisplayRuleLabel,
+              shippingCarrier: orderDisplayCarrier,
             })
               .then((mailRes) => {
                 if (mailRes?.sent) {
@@ -5517,17 +5569,34 @@ async function startServer() {
       } catch {
         orderShippingSelection = null;
       }
+      const orderHasPlastico =
+        Array.isArray(order.items) &&
+        order.items.some(
+          (it) =>
+            it?.productId === 'plastico' ||
+            /pl[áa]stico/i.test(String(it?.productName || it?.name || ''))
+        );
+      const rawSelectionReal =
+        orderShippingSelection?.realShipping ?? orderShippingSelection?.price;
       const originalShippingAmount =
         orderShippingSelection &&
-        Number.isFinite(Number(orderShippingSelection.realShipping)) &&
-        Number(orderShippingSelection.realShipping) > shippingAmount + 0.004
-          ? Number(Number(orderShippingSelection.realShipping).toFixed(2))
+        Number.isFinite(Number(rawSelectionReal)) &&
+        Number(rawSelectionReal) > shippingAmount + 0.004
+          ? Number(Number(rawSelectionReal).toFixed(2))
           : null;
       const shippingRuleLabel =
         typeof orderShippingSelection?.ruleLabel === 'string' &&
         orderShippingSelection.ruleLabel.trim()
           ? orderShippingSelection.ruleLabel.trim()
+          : shippingAmount === 0 && !orderHasPlastico
+          ? 'Frete grátis para todo o Brasil'
           : null;
+      const shippingCarrier = orderShippingSelection
+        ? `${sanitizeText(orderShippingSelection.company, 60)} ${sanitizeText(
+            orderShippingSelection.name,
+            60
+          )}`.trim() || null
+        : null;
 
       const isShippedOrLater =
         shippedInfo.shipped ||
@@ -5572,6 +5641,7 @@ async function startServer() {
           shippingAmount,
           originalShippingAmount,
           shippingRuleLabel,
+          shippingCarrier,
           total,
           canCancel,
           cancellationStatus: cancellation?.status || null,

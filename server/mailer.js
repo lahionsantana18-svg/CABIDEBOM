@@ -148,6 +148,10 @@ export async function sendOrderCreatedEmail({
   orderCode,
   items = [],
   total = 0,
+  shippingAmount = null,
+  originalShippingAmount = null,
+  shippingRuleLabel = null,
+  shippingCarrier = null,
 }) {
   if (!isMailerConfigured()) {
     return { sent: false, reason: 'smtp_not_configured' };
@@ -188,6 +192,53 @@ export async function sendOrderCreatedEmail({
     })
     .join('');
 
+  const hasShippingLine =
+    typeof shippingAmount === 'number' && Number.isFinite(shippingAmount) && shippingAmount >= 0;
+  const hasOriginalShipping =
+    hasShippingLine &&
+    typeof originalShippingAmount === 'number' &&
+    Number.isFinite(originalShippingAmount) &&
+    originalShippingAmount > shippingAmount + 0.004;
+  const cleanRuleLabel =
+    typeof shippingRuleLabel === 'string' && shippingRuleLabel.trim()
+      ? shippingRuleLabel.trim()
+      : '';
+  const cleanCarrier =
+    typeof shippingCarrier === 'string' && shippingCarrier.trim()
+      ? shippingCarrier.trim()
+      : '';
+  const shippingTextLine = hasShippingLine
+    ? `Frete: ${shippingAmount === 0 ? 'Frete grátis' : formatBRL(shippingAmount)}${
+        hasOriginalShipping ? ` (era ${formatBRL(originalShippingAmount)})` : ''
+      }${cleanCarrier ? ` · ${cleanCarrier}` : ''}${
+        cleanRuleLabel ? ` — ${cleanRuleLabel}` : ''
+      }`
+    : '';
+  const shippingHtmlRow = hasShippingLine
+    ? `<div style="margin:0 0 10px;font-size:13.5px;line-height:1.45;text-align:right;color:#141413;">
+        <span style="color:#62605a;">Frete:</span>
+        ${
+          shippingAmount === 0
+            ? `<strong style="color:#128c4b;">Frete grátis</strong>`
+            : `<strong>${escapeHtml(formatBRL(shippingAmount))}</strong>`
+        }${
+          hasOriginalShipping
+            ? ` <span style="color:#73706a;text-decoration:line-through;font-size:12px;">(era ${escapeHtml(
+                formatBRL(originalShippingAmount)
+              )})</span>`
+            : ''
+        }${
+          cleanCarrier
+            ? `<div style="font-size:11.5px;color:#73706a;">${escapeHtml(cleanCarrier)}</div>`
+            : ''
+        }${
+          cleanRuleLabel
+            ? `<div style="font-size:12px;color:#128c4b;">${escapeHtml(cleanRuleLabel)}</div>`
+            : ''
+        }
+      </div>`
+    : '';
+
   const safeName = escapeHtml(firstName);
   const safeCode = escapeHtml(cleanCode);
   const safeTotal = escapeHtml(totalText);
@@ -201,6 +252,7 @@ export async function sendOrderCreatedEmail({
     `Número do pedido: #${cleanCode}`,
     '',
     ...(itemsTextLines.length > 0 ? ['Resumo dos itens:', ...itemsTextLines, ''] : []),
+    ...(shippingTextLine ? [shippingTextLine] : []),
     `Total do pedido: ${totalText}`,
     '',
     'Para acompanhar o status da sua encomenda, acesse o site e abra a opção "Meus pedidos", informando este número do pedido e o e-mail usado na compra.',
@@ -240,6 +292,7 @@ export async function sendOrderCreatedEmail({
                 </table>`
               : ''
           }
+          ${shippingHtmlRow}
           <p style="margin:0 0 20px;font-size:14.5px;color:#141413;text-align:right;">
             <strong>Total: ${safeTotal}</strong>
           </p>

@@ -398,12 +398,16 @@ export default function AdminOrdersTab({ authHeaders }: AdminOrdersTabProps) {
                       ord.selectedShipping.realShipping ?? ord.selectedShipping.price ?? 0
                     );
                     const paidVal = Number(
-                      ord.selectedShipping.shippingFee ?? realVal
+                      ord.selectedShipping.shippingFee ??
+                        (ord.selectedShipping.ruleLabel === 'Frete grátis para todo o Brasil'
+                          ? 0
+                          : realVal)
                     );
                     const absorbedVal = Number(
                       ord.selectedShipping.absorbedShipping ??
                         Math.max(0, realVal - paidVal)
                     );
+                    const hasRealDiscount = realVal > paidVal + 0.004;
                     return (
                       <div className="admin-shipping-cost-grid" aria-label="Resumo de custo de frete">
                         <div className="admin-shipping-cost-item">
@@ -412,9 +416,18 @@ export default function AdminOrdersTab({ authHeaders }: AdminOrdersTabProps) {
                         </div>
                         <div className="admin-shipping-cost-item">
                           <span className="admin-shipping-cost-label">Pago pelo cliente</span>
-                          <strong className="tabular">
-                            {paidVal === 0 ? 'Grátis (R$ 0,00)' : formatBRL(paidVal)}
-                          </strong>
+                          <span className="tabular admin-shipping-paid-val">
+                            {paidVal === 0 ? (
+                              <strong className="bag-quote-free">Frete grátis</strong>
+                            ) : (
+                              <strong>{formatBRL(paidVal)}</strong>
+                            )}
+                            {hasRealDiscount && (
+                              <span className="bag-quote-old-price">
+                                (era {formatBRL(realVal)})
+                              </span>
+                            )}
+                          </span>
                         </div>
                         <div className="admin-shipping-cost-item">
                           <span className="admin-shipping-cost-label">Absorvido pela loja</span>

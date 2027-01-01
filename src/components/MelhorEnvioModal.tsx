@@ -247,12 +247,16 @@ export default function MelhorEnvioModal({
                 {quotes.map((q) => {
                   const unavailable = Boolean(q.error) || q.price === null;
                   const real = Number(q.realPrice ?? q.price);
-                  const charged =
-                    q.chargedPrice !== null && q.chargedPrice !== undefined
+                  const hasReal = Number.isFinite(real) && real > 0;
+                  const charged = hasPlastico
+                    ? q.chargedPrice !== null && q.chargedPrice !== undefined
                       ? Number(q.chargedPrice)
-                      : real;
-                  const discounted =
-                    hasPlastico && !unavailable && charged < real - 0.004;
+                      : real
+                    : 0;
+                  const discounted = !unavailable && hasReal && charged < real - 0.004;
+                  const qRuleLabel =
+                    q.ruleLabel ||
+                    (!hasPlastico ? 'Frete grátis para todo o Brasil' : '');
                   return (
                     <div key={`${q.id}-${q.name}`} className="me-quote-item">
                       <div className="me-quote-info">
@@ -263,18 +267,18 @@ export default function MelhorEnvioModal({
                           {unavailable
                             ? q.error || 'Indisponível para este CEP'
                             : `Prazo estimado: ${q.deliveryTime ?? '—'} dia(s) úteis${
-                                hasPlastico && q.ruleLabel ? ` · ${q.ruleLabel}` : ''
+                                qRuleLabel ? ` · ${qRuleLabel}` : ''
                               }`}
                         </span>
                       </div>
                       <span className="bag-quote-price-col tabular">
                         {unavailable ? (
                           <span className="me-quote-price">Indisp.</span>
-                        ) : hasPlastico && charged === 0 ? (
+                        ) : charged === 0 ? (
                           <span className="me-quote-price bag-quote-free">Frete grátis</span>
                         ) : (
                           <span className="me-quote-price">
-                            {formatBRL(hasPlastico ? charged : 0)}
+                            {formatBRL(charged)}
                           </span>
                         )}
                         {discounted && (
@@ -289,7 +293,7 @@ export default function MelhorEnvioModal({
                 <p className="me-helper">
                   {hasPlastico
                     ? 'Escolha a transportadora desejada diretamente no carrinho ao finalizar seu pedido.'
-                    : 'Os valores exibidos são de referência das transportadoras. No fechamento do pedido você paga R$ 0,00 de frete.'}
+                    : 'Frete grátis para todo o Brasil. Os valores riscados são a cotação real da transportadora para seu CEP.'}
                 </p>
               </div>
             )}
