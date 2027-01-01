@@ -163,6 +163,15 @@ export default function ReviewsSection({
             >
               Plástico Preto ({stats.byProduct.plastico.count})
             </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={filter === 'infantil'}
+              className={`seg-btn${filter === 'infantil' ? ' is-active' : ''}`}
+              onClick={() => setFilter('infantil')}
+            >
+              Infantis ({stats.byProduct.infantil?.count ?? 0})
+            </button>
           </div>
         </div>
 

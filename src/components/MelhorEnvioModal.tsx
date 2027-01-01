@@ -1,7 +1,7 @@
 import { FormEvent, useCallback, useEffect, useState } from 'react';
 
 interface QuoteItemInput {
-  productId: 'veludo' | 'madeira' | 'plastico';
+  productId: 'veludo' | 'madeira' | 'plastico' | 'infantil';
   kitId: string;
   qty: number;
   units: number;
@@ -134,7 +134,9 @@ export default function MelhorEnvioModal({
 
   if (!open) return null;
 
-  const hasPlastico = bagItems.some((i) => i.productId === 'plastico');
+  const hasPlastico = bagItems.some(
+    (i) => i.productId === 'plastico' || i.productId === 'infantil'
+  );
   const hasOther = bagItems.some(
     (i) => i.productId === 'veludo' || i.productId === 'madeira'
   );
@@ -159,7 +161,7 @@ export default function MelhorEnvioModal({
               {isMixedCart
                 ? 'Informe o seu CEP de destino. O frete é calculado pelo Melhor Envio com o peso total e o desconto vale na parte do Cabide de Plástico Preto (veludo e madeira seguem grátis).'
                 : hasPlastico
-                ? 'Informe o seu CEP de destino. Kits a partir de 20 unidades: frete grátis em SP e 40% de desconto fora de SP (Kit 100 fora de SP: R$ 9,90 fixo).'
+                ? 'Informe o seu CEP de destino. Kit 20 unidades: frete grátis em SP e 40% de desconto fora de SP.'
                 : 'Informe apenas o seu CEP de destino. O frete grátis já está aplicado automaticamente para veludo e madeira na CABIDE BOM.'}
             </p>
           </div>
@@ -192,7 +194,7 @@ export default function MelhorEnvioModal({
                 <p className="me-helper">
                   {bagItems.length > 0
                     ? `Cálculo baseado nos ${bagItems.reduce((sum, i) => sum + i.qty, 0)} item(ns) da sua sacola.`
-                    : 'Cálculo de referência para 1 Kit 20 Cabides de Veludo Preto.'}
+                    : 'Cálculo de referência para 1 Kit 10 Cabides de Veludo Preto.'}
                 </p>
               </div>
               <span className="status-tag is-ok">

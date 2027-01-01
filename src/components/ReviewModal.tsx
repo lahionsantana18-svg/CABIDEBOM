@@ -27,6 +27,11 @@ const HANGER_CHOICES: Array<{
     label: 'Cabide de Plástico Preto',
     image: '/assets/cabide/cabide-plastico.png',
   },
+  {
+    id: 'infantil',
+    label: 'Cabides Infantis',
+    image: '/assets/cabide/cabide-infantil-rosa.png',
+  },
 ];
 
 async function compressImageToDataUrl(file: File): Promise<string> {

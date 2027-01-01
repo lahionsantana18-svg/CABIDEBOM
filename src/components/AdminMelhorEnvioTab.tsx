@@ -56,7 +56,7 @@ export default function AdminMelhorEnvioTab({
   onShippingPackagesUpdated,
 }: AdminMelhorEnvioTabProps) {
   const [status, setStatus] = useState<AdminMelhorEnvioStatus | null>(null);
-  const [testQuoteProduct, setTestQuoteProduct] = useState('veludo:veludo-20');
+  const [testQuoteProduct, setTestQuoteProduct] = useState('veludo:veludo-10');
   const [testQuoteQty, setTestQuoteQty] = useState('1');
   const [loadingStatus, setLoadingStatus] = useState(false);
   const [connecting, setConnecting] = useState(false);
@@ -1274,18 +1274,9 @@ export default function AdminMelhorEnvioTab({
             onChange={(e) => setTestQuoteProduct(e.target.value)}
           >
             <option value="veludo:veludo-10">Veludo Preto · Kit 10 un</option>
-            <option value="veludo:veludo-20">Veludo Preto · Kit 20 un</option>
-            <option value="veludo:veludo-50">Veludo Preto · Kit 50 un</option>
-            <option value="veludo:veludo-100">Veludo Preto · Kit 100 un</option>
-            <option value="madeira:madeira-6">Madeira Natural · Kit 6 un</option>
-            <option value="madeira:madeira-12">Madeira Natural · Kit 12 un</option>
-            <option value="madeira:madeira-24">Madeira Natural · Kit 24 un</option>
-            <option value="madeira:madeira-50">Madeira Natural · Kit 50 un</option>
-            <option value="plastico:plastico-10">Plástico Preto · Kit 10 un</option>
+            <option value="madeira:madeira-10">Madeira Natural · Kit 10 un</option>
             <option value="plastico:plastico-20">Plástico Preto · Kit 20 un</option>
-            <option value="plastico:plastico-30">Plástico Preto · Kit 30 un</option>
-            <option value="plastico:plastico-50">Plástico Preto · Kit 50 un</option>
-            <option value="plastico:plastico-100">Plástico Preto · Kit 100 un</option>
+            <option value="infantil:infantil-20">Infantis · Kit 20 un</option>
           </select>
           <input
             type="number"

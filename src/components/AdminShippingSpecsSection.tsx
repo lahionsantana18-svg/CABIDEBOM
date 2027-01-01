@@ -153,7 +153,7 @@ export default function AdminShippingSpecsSection({
   };
 
   const groups: Array<{
-    productId: 'veludo' | 'madeira' | 'plastico';
+    productId: 'veludo' | 'madeira' | 'plastico' | 'infantil';
     title: string;
     items: ShippingPackageSpec[];
   }> = [
@@ -171,6 +171,11 @@ export default function AdminShippingSpecsSection({
       productId: 'plastico' as const,
       title: 'Cabide de Plástico Preto',
       items: variations.filter((v) => v.productId === 'plastico'),
+    },
+    {
+      productId: 'infantil' as const,
+      title: 'Cabides Infantis',
+      items: variations.filter((v) => v.productId === 'infantil'),
     },
   ].filter((g) => g.items.length > 0);
 

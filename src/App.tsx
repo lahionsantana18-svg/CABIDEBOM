@@ -44,7 +44,37 @@ import madeiraEmUsoImg from './assets/images/madeira_em_uso_1798497792002.jpg';
 
 gsap.registerPlugin(ScrollTrigger);
 
-type ProductId = 'veludo' | 'madeira' | 'plastico';
+type ProductId = 'veludo' | 'madeira' | 'plastico' | 'infantil';
+type InfantilColor = 'rosa' | 'branco';
+
+const INFANTIL_COLOR_OPTIONS: Array<{
+  id: InfantilColor;
+  label: string;
+  name: string;
+  image: string;
+  swatch: string;
+  alt: string;
+}> = [
+  {
+    id: 'rosa',
+    label: 'ROSA',
+    name: 'Rosa',
+    image: '/assets/cabide/cabide-infantil-rosa.png',
+    swatch: '#ff8fbe',
+    alt: 'Cabide infantil rosa CABIDE BOM com encaixes laterais para alças e barra inferior reta',
+  },
+  {
+    id: 'branco',
+    label: 'BRANCO',
+    name: 'Branco',
+    image: '/assets/cabide/cabide-infantil-branco.png',
+    swatch: '#f4f6fa',
+    alt: 'Cabide infantil branco CABIDE BOM com encaixes laterais para alças e barra inferior reta',
+  },
+];
+
+const getInfantilColorOption = (color: InfantilColor) =>
+  INFANTIL_COLOR_OPTIONS.find((c) => c.id === color) ?? INFANTIL_COLOR_OPTIONS[0];
 
 interface KitOption {
   id: string;
@@ -89,7 +119,7 @@ const PRODUCTS: ProductDef[] = [
     image: '/assets/cabide/cabide-hero.png',
     dotColor: '#1a1a18',
     unitBasePrice: 4.99,
-    defaultKitId: 'veludo-20',
+    defaultKitId: 'veludo-10',
     kits: [
       {
         id: 'veludo-10',
@@ -99,36 +129,13 @@ const PRODUCTS: ProductDef[] = [
         note: 'Ideal para uma gaveta ou arara',
         stackLayers: 2,
       },
-      {
-        id: 'veludo-20',
-        label: 'Kit 20 unidades',
-        units: 20,
-        price: 89.9,
-        note: 'Mais escolhido',
-        stackLayers: 3,
-      },
-      {
-        id: 'veludo-50',
-        label: 'Kit 50 unidades',
-        units: 50,
-        price: 189.9,
-        note: 'Closet completo',
-        stackLayers: 4,
-      },
-      {
-        id: 'veludo-100',
-        label: 'Kit 100 unidades',
-        units: 100,
-        price: 349.9,
-        note: 'Casal ou loja',
-        stackLayers: 5,
-      },
     ],
     specs: [
       { label: 'Acabamento', value: 'Veludo preto antiderrapante' },
       { label: 'Gancho', value: 'Metálico cromado com ponta arredondada' },
       { label: 'Indicado para', value: 'Camisas, seda, alcinhas e calças' },
       { label: 'Perfil', value: 'Ultrafino (~0,5 cm)' },
+      { label: 'Frete', value: 'Frete grátis para todo o Brasil' },
     ],
     previewNote: 'Preto veludo com gancho metálico cromado',
   },
@@ -143,40 +150,16 @@ const PRODUCTS: ProductDef[] = [
       'Feito em madeira maciça natural para sustentar blazers, casacos, jaquetas e ternos com caimento firme, sem deformar os ombros das peças mais pesadas.',
     image: '/assets/cabide/cabide-madeira.png',
     dotColor: '#d99a4e',
-    unitBasePrice: 9.9,
-    defaultKitId: 'madeira-12',
+    unitBasePrice: 8.49,
+    defaultKitId: 'madeira-10',
     kits: [
       {
-        id: 'madeira-6',
-        label: 'Kit 6 unidades',
-        units: 6,
-        price: 54.9,
+        id: 'madeira-10',
+        label: 'Kit 10 unidades',
+        units: 10,
+        price: 84.9,
         note: 'Para casacos e blazers',
         stackLayers: 2,
-      },
-      {
-        id: 'madeira-12',
-        label: 'Kit 12 unidades',
-        units: 12,
-        price: 99.9,
-        note: 'Mais escolhido',
-        stackLayers: 3,
-      },
-      {
-        id: 'madeira-24',
-        label: 'Kit 24 unidades',
-        units: 24,
-        price: 189.9,
-        note: 'Closet completo',
-        stackLayers: 4,
-      },
-      {
-        id: 'madeira-50',
-        label: 'Kit 50 unidades',
-        units: 50,
-        price: 369.9,
-        note: 'Casal ou loja',
-        stackLayers: 5,
       },
     ],
     specs: [
@@ -184,6 +167,7 @@ const PRODUCTS: ProductDef[] = [
       { label: 'Gancho', value: 'Metálico cromado com ponta arredondada' },
       { label: 'Indicado para', value: 'Blazers, casacos, jaquetas e calças' },
       { label: 'Recursos', value: 'Cavas laterais e barra inferior firme' },
+      { label: 'Frete', value: 'Frete grátis para todo o Brasil' },
     ],
     previewNote: 'Madeira natural envernizada com gancho cromado',
   },
@@ -198,17 +182,9 @@ const PRODUCTS: ProductDef[] = [
     heroSub:
       'Leve e prático, indicado para roupas leves, como camisas e camisetas. Cor preta em acabamento fosco, com gancho curvo na mesma cor, barra inferior reta para calças e saias e encaixes laterais para alças.',
     image: '/assets/cabide/cabide-plastico.png',
-    unitBasePrice: 1.59,
-    defaultKitId: 'plastico-10',
+    unitBasePrice: 1.495,
+    defaultKitId: 'plastico-20',
     kits: [
-      {
-        id: 'plastico-10',
-        label: 'Kit 10 unidades',
-        units: 10,
-        price: 15.9,
-        note: 'Entrada prática',
-        stackLayers: 2,
-      },
       {
         id: 'plastico-20',
         label: 'Kit 20 unidades',
@@ -217,39 +193,46 @@ const PRODUCTS: ProductDef[] = [
         note: 'Mais econômico',
         stackLayers: 3,
       },
-      {
-        id: 'plastico-30',
-        label: 'Kit 30 unidades',
-        units: 30,
-        price: 42.9,
-        note: 'Guarda-roupa leve',
-        stackLayers: 3,
-      },
-      {
-        id: 'plastico-50',
-        label: 'Kit 50 unidades',
-        units: 50,
-        price: 67.9,
-        note: 'Ótimo custo por un',
-        stackLayers: 4,
-      },
-      {
-        id: 'plastico-100',
-        label: 'Kit 100 unidades',
-        units: 100,
-        price: 124.9,
-        note: 'Melhor preço por un',
-        stackLayers: 5,
-      },
     ],
     specs: [
       { label: 'Perfil', value: 'Leve e prático para uso diário' },
       { label: 'Acabamento', value: 'Plástico preto fosco com gancho curvo' },
       { label: 'Indicado para', value: 'Roupas leves, como camisas e camisetas' },
       { label: 'Recursos', value: 'Barra inferior reta e encaixes laterais para alças' },
-      { label: 'Frete', value: 'Grátis em SP (a partir do kit 20) · 40% off fora de SP · Kit 100 fora de SP: R$ 9,90' },
+      { label: 'Frete', value: 'Frete grátis em SP e 40% de desconto fora de SP' },
     ],
     previewNote: 'Plástico preto fosco com gancho curvo e barra reta',
+  },
+  {
+    id: 'infantil',
+    shortName: 'Infantil',
+    name: 'Cabides Infantis',
+    kicker: 'Roupas infantis · Rosa e Branco',
+    dotColor: '#ff8fbe',
+    cardDesc:
+      'Leve e prático para organizar roupas infantis do dia a dia, disponível nas cores Rosa e Branco com encaixes laterais e barra reta.',
+    heroSub:
+      'Pensado para organizar roupas infantis com leveza e praticidade. Disponível nas cores Rosa e Branco, com encaixes laterais para alças e barra inferior reta.',
+    image: '/assets/cabide/cabide-infantil-rosa.png',
+    unitBasePrice: 1.495,
+    defaultKitId: 'infantil-20',
+    kits: [
+      {
+        id: 'infantil-20',
+        label: 'Kit 20 unidades',
+        units: 20,
+        price: 29.9,
+        note: 'Mais econômico',
+        stackLayers: 1,
+      },
+    ],
+    specs: [
+      { label: 'Perfil', value: 'Leve e prático para roupas infantis' },
+      { label: 'Cores', value: 'Rosa e Branco' },
+      { label: 'Recursos', value: 'Encaixes laterais para alças e barra inferior reta' },
+      { label: 'Frete', value: 'Frete grátis em SP e 40% de desconto fora de SP' },
+    ],
+    previewNote: 'Cores Rosa e Branco com barra reta e encaixes laterais',
   },
 ];
 
@@ -410,6 +393,28 @@ const SHOWCASE_STAGES_BY_MODEL: Record<ProductId, ShowcaseStage[]> = {
       note: 'Barra reta · Calças e saias · Prático',
     },
   ],
+  infantil: [
+    {
+      id: 'infantil-rosa',
+      tab: 'Rosa',
+      step: '01 / 02',
+      src: '/assets/cabide/cabide-infantil-rosa.png',
+      alt: 'Cabide infantil rosa CABIDE BOM com encaixes laterais para alças e barra inferior reta',
+      title: 'Cor Rosa.',
+      sub: 'Cabide infantil leve e prático na cor rosa, com encaixes laterais para alças e barra inferior reta.',
+      note: 'Cor Rosa · Fundo transparente · Uso diário',
+    },
+    {
+      id: 'infantil-branco',
+      tab: 'Branco',
+      step: '02 / 02',
+      src: '/assets/cabide/cabide-infantil-branco.png',
+      alt: 'Cabide infantil branco CABIDE BOM com encaixes laterais para alças e barra inferior reta',
+      title: 'Cor Branco.',
+      sub: 'Mesmo modelo infantil na cor branco, ideal para combinar e padronizar o guarda-roupa das crianças.',
+      note: 'Cor Branco · Fundo transparente · Uso diário',
+    },
+  ],
 };
 
 const formatBRL = (value: number) =>
@@ -447,8 +452,7 @@ export default function App() {
   const [woodYaw, setWoodYaw] = useState<number>(0);
 
   const [selectedProductId, setSelectedProductId] = useState<ProductId>('veludo');
-  const [selectedKitId, setSelectedKitId] = useState<string>('veludo-20');
-  const [configQty, setConfigQty] = useState<number>(1);
+  const [infantilColor, setInfantilColor] = useState<InfantilColor>('rosa');
 
   const [storeConfig, setStoreConfig] = useState<StorePaymentConfig>(() =>
     loadStoreConfig()
@@ -489,23 +493,29 @@ export default function App() {
   const [shippingPackagesLoaded, setShippingPackagesLoaded] = useState(false);
   const [bagOpen, setBagOpen] = useState<boolean>(false);
   const [bagEntries, setBagEntries] = useState<
-    Array<{ productId: ProductId; kitId: string; qty: number }>
+    Array<{ productId: ProductId; kitId: string; qty: number; color?: InfantilColor }>
   >(() => {
     try {
       const raw = window.localStorage.getItem('cabide_bom_bag_v1');
       if (!raw) return [];
       const parsed = JSON.parse(raw);
       if (!Array.isArray(parsed)) return [];
-      return parsed.filter(
-        (it) =>
-          it &&
-          (it.productId === 'veludo' ||
-            it.productId === 'madeira' ||
-            it.productId === 'plastico') &&
-          typeof it.kitId === 'string' &&
-          Number.isInteger(it.qty) &&
-          it.qty > 0
-      );
+      return parsed.filter((it) => {
+        if (
+          !it ||
+          (it.productId !== 'veludo' &&
+            it.productId !== 'madeira' &&
+            it.productId !== 'plastico' &&
+            it.productId !== 'infantil') ||
+          typeof it.kitId !== 'string' ||
+          !Number.isInteger(it.qty) ||
+          it.qty <= 0
+        ) {
+          return false;
+        }
+        const product = getProductById(it.productId as ProductId);
+        return product.kits.some((k) => k.id === it.kitId);
+      });
     } catch {
       return [];
     }
@@ -538,16 +548,10 @@ export default function App() {
   const scrollTriggerRef = useRef<ScrollTrigger | null>(null);
 
   const heroProduct = getProductById(heroProductId);
+  const heroKit = heroProduct.kits[0];
   const activeStages = SHOWCASE_STAGES_BY_MODEL[detailModel];
   const selectedProduct = getProductById(selectedProductId);
-  const selectedKit =
-    selectedProduct.kits.find((k) => k.id === selectedKitId) ??
-    selectedProduct.kits[1];
-  const kitSavings = Math.max(
-    0,
-    selectedKit.units * selectedProduct.unitBasePrice - selectedKit.price
-  );
-  const unitPrice = selectedKit.price / selectedKit.units;
+  const selectedKit = selectedProduct.kits[0];
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
@@ -982,27 +986,14 @@ export default function App() {
 
   const selectProduct = (id: ProductId, scrollToConfig = false) => {
     const product = getProductById(id);
-    const defaultKit =
-      product.kits.find((k) => k.id === product.defaultKitId) ?? product.kits[0];
+    const defaultKit = product.kits[0];
     setSelectedProductId(id);
-    setSelectedKitId(product.defaultKitId);
-    setConfigQty(1);
     if (defaultKit) {
-      const livePrice =
-        id === 'veludo' && defaultKit.id === 'veludo-20'
-          ? isFlashSaleActive
-            ? flashSale.veludoPrice
-            : flashSale.veludoNormalPrice
-          : id === 'madeira' && defaultKit.id === 'madeira-12'
-          ? isFlashSaleActive
-            ? flashSale.madeiraPrice
-            : flashSale.madeiraNormalPrice
-          : defaultKit.price;
       trackMetaPixelEvent('ViewContent', {
         content_name: product.name,
         content_ids: [defaultKit.id],
         content_type: 'product',
-        value: Number(livePrice.toFixed(2)),
+        value: Number(defaultKit.price.toFixed(2)),
         currency: 'BRL',
       });
     }
@@ -1037,13 +1028,7 @@ export default function App() {
 
   const liveFlashDeals: FlashDeal[] = isFlashSaleActive ? FLASH_DEALS : [];
 
-  const getEffectiveKitPrice = (productId: ProductId, kit: KitOption): number => {
-    if (productId === 'veludo' && kit.id === 'veludo-20') {
-      return isFlashSaleActive ? flashSale.veludoPrice : flashSale.veludoNormalPrice;
-    }
-    if (productId === 'madeira' && kit.id === 'madeira-12') {
-      return isFlashSaleActive ? flashSale.madeiraPrice : flashSale.madeiraNormalPrice;
-    }
+  const getEffectiveKitPrice = (_productId: ProductId, kit: KitOption): number => {
     return kit.price;
   };
 
@@ -1058,25 +1043,10 @@ export default function App() {
           id: kit.id,
           label: kit.label,
           units: kit.units,
-          price:
-            product.id === 'veludo' && kit.id === 'veludo-20'
-              ? isFlashSaleActive
-                ? flashSale.veludoPrice
-                : flashSale.veludoNormalPrice
-              : product.id === 'madeira' && kit.id === 'madeira-12'
-              ? isFlashSaleActive
-                ? flashSale.madeiraPrice
-                : flashSale.madeiraNormalPrice
-              : kit.price,
+          price: kit.price,
         })),
       })),
-    [
-      isFlashSaleActive,
-      flashSale.veludoPrice,
-      flashSale.veludoNormalPrice,
-      flashSale.madeiraPrice,
-      flashSale.madeiraNormalPrice,
-    ]
+    []
   );
 
   const activeSelectedFlashDeal = liveFlashDeals.find(
@@ -1091,8 +1061,7 @@ export default function App() {
     0,
     selectedKit.units * selectedProduct.unitBasePrice - effectiveSelectedKitPrice
   );
-  const selectedTotalPrice = effectiveSelectedKitPrice * configQty;
-  const selectedTotalUnits = selectedKit.units * configQty;
+  const selectedTotalPrice = effectiveSelectedKitPrice;
 
   const resolvedBagItems: BagItem[] = bagEntries
     .map((entry) => {
@@ -1100,30 +1069,42 @@ export default function App() {
       const kit = product.kits.find((k) => k.id === entry.kitId);
       if (!kit) return null;
       const livePrice = getEffectiveKitPrice(entry.productId, kit);
-      const normalPrice =
-        entry.productId === 'veludo' && kit.id === 'veludo-20'
-          ? flashSale.veludoNormalPrice
-          : entry.productId === 'madeira' && kit.id === 'madeira-12'
-          ? flashSale.madeiraNormalPrice
+      const itemColor =
+        entry.productId === 'infantil'
+          ? entry.color === 'branco'
+            ? 'branco'
+            : 'rosa'
           : undefined;
+      const colorOpt = itemColor ? getInfantilColorOption(itemColor) : null;
       return {
         productId: entry.productId,
         productName: product.name,
         kitId: kit.id,
-        label: kit.label,
+        label: colorOpt ? `${kit.label} · ${colorOpt.name}` : kit.label,
+        ...(itemColor ? { color: itemColor } : {}),
         units: kit.units,
         qty: entry.qty,
-        image: product.image,
+        image: colorOpt ? colorOpt.image : product.image,
         unitPrice: livePrice,
-        normalPrice,
       } as BagItem;
     })
     .filter((x): x is BagItem => x !== null);
 
   const bagItemCount = resolvedBagItems.reduce((sum, it) => sum + it.qty, 0);
 
-  const addToBag = (productId: ProductId, kitId: string, qty = 1) => {
+  const addToBag = (
+    productId: ProductId,
+    kitId: string,
+    qty = 1,
+    color?: InfantilColor
+  ) => {
     const maxAllowed = 50;
+    const resolvedColor: InfantilColor | undefined =
+      productId === 'infantil'
+        ? color === 'branco'
+          ? 'branco'
+          : 'rosa'
+        : undefined;
     const product = getProductById(productId);
     const kit = product.kits.find((k) => k.id === kitId);
     if (kit) {
@@ -1140,7 +1121,10 @@ export default function App() {
     }
     setBagEntries((prev) => {
       const idx = prev.findIndex(
-        (it) => it.productId === productId && it.kitId === kitId
+        (it) =>
+          it.productId === productId &&
+          it.kitId === kitId &&
+          (it.color || '') === (resolvedColor || '')
       );
       if (idx >= 0) {
         const next = prev.slice();
@@ -1152,18 +1136,30 @@ export default function App() {
       }
       return [
         ...prev,
-        { productId, kitId, qty: Math.min(maxAllowed, Math.max(1, qty)) },
+        {
+          productId,
+          kitId,
+          qty: Math.min(maxAllowed, Math.max(1, qty)),
+          ...(resolvedColor ? { color: resolvedColor } : {}),
+        },
       ];
     });
     setBagOpen(true);
   };
 
-  const updateBagQty = (productId: ProductId, kitId: string, delta: number) => {
+  const updateBagQty = (
+    productId: ProductId,
+    kitId: string,
+    delta: number,
+    color?: InfantilColor
+  ) => {
     const maxAllowed = 50;
     setBagEntries((prev) =>
       prev
         .map((it) =>
-          it.productId === productId && it.kitId === kitId
+          it.productId === productId &&
+          it.kitId === kitId &&
+          (it.color || '') === (color || '')
             ? { ...it, qty: Math.min(maxAllowed, it.qty + delta) }
             : it
         )
@@ -1171,9 +1167,20 @@ export default function App() {
     );
   };
 
-  const removeBagItem = (productId: ProductId, kitId: string) => {
+  const removeBagItem = (
+    productId: ProductId,
+    kitId: string,
+    color?: InfantilColor
+  ) => {
     setBagEntries((prev) =>
-      prev.filter((it) => !(it.productId === productId && it.kitId === kitId))
+      prev.filter(
+        (it) =>
+          !(
+            it.productId === productId &&
+            it.kitId === kitId &&
+            (it.color || '') === (color || '')
+          )
+      )
     );
   };
 
@@ -1531,7 +1538,14 @@ export default function App() {
                 <button
                   type="button"
                   className="btn btn-primary btn-site-buy"
-                  onClick={() => addToBag(heroProduct.id, heroProduct.defaultKitId, 1)}
+                  onClick={() =>
+                    addToBag(
+                      heroProduct.id,
+                      heroKit.id,
+                      1,
+                      heroProduct.id === 'infantil' ? infantilColor : undefined
+                    )
+                  }
                 >
                   <svg
                     width="17"
@@ -1548,7 +1562,9 @@ export default function App() {
                     <line x1="3" y1="6" x2="21" y2="6" />
                     <path d="M16 10a4 4 0 0 1-8 0" />
                   </svg>
-                  <span>Comprar agora</span>
+                  <span>
+                    Comprar agora ({heroKit.units} un)
+                  </span>
                 </button>
               </div>
               <p className="wa-support-note wa-support-note-left">
@@ -1560,7 +1576,9 @@ export default function App() {
               </div>
 
               <div className="hero-meta">
-                <span>A partir de {formatBRL(49.9)}</span>
+                <span>
+                  {heroKit.label} · {formatBRL(heroKit.price)}
+                </span>
                 <span aria-hidden="true">·</span>
                 <span>Compra segura pelo site</span>
                 <span aria-hidden="true">·</span>
@@ -1572,15 +1590,25 @@ export default function App() {
               <div className="hero-stage-halo" aria-hidden="true" />
               <div className="hanger-tilt-wrap" ref={tiltWrapRef}>
                 <img
-                  src={heroProduct.image}
+                  src={
+                    heroProduct.id === 'infantil'
+                      ? getInfantilColorOption(infantilColor).image
+                      : heroProduct.image
+                  }
                   alt={
                     heroProduct.id === 'veludo'
                       ? 'Cabide de Veludo Preto antideslizante slim CABIDE BOM com gancho metálico cromado, cavas para alças e barra para calças'
                       : heroProduct.id === 'madeira'
                       ? 'Cabide de Madeira Natural maciça envernizada CABIDE BOM com gancho metálico cromado, cavas laterais e barra para calças'
+                      : heroProduct.id === 'infantil'
+                      ? getInfantilColorOption(infantilColor).alt
                       : 'Cabide de Plástico Preto fosco leve e prático CABIDE BOM com gancho curvo, encaixes laterais para alças e barra inferior reta'
                   }
-                  className="hanger-hero-img"
+                  className={`hanger-hero-img${
+                    heroProduct.id === 'infantil' && infantilColor === 'branco'
+                      ? ' is-color-branco'
+                      : ''
+                  }`}
                   width={937}
                   height={503}
                 />
@@ -1629,11 +1657,12 @@ export default function App() {
         {/* COLEÇÃO: Os 3 Modelos CABIDE BOM lado a lado */}
         <section id="colecao" className="collection-section">
           <div className="container">
-            <h2 className="section-title">Veludo slim, madeira maciça e plástico preto.</h2>
+            <h2 className="section-title">Veludo slim, madeira maciça, plástico preto e infantis.</h2>
             <p className="section-sub">
               Escolha o kit ideal para cada tipo de peça: veludo para roupas
-              que escorregam, madeira maciça para blazers e casacos, e plástico
-              preto leve e prático para camisas e camisetas do dia a dia.
+              que escorregam, madeira maciça para blazers e casacos, plástico
+              preto leve e prático para camisas e camisetas, e cabides infantis
+              em rosa e branco.
             </p>
 
             <div className="collection-grid">
@@ -1641,19 +1670,64 @@ export default function App() {
                 const startPrice = product.kits[0].price;
                 return (
                   <article key={product.id} className="product-card">
-                    <div className="product-card-media">
+                    <div
+                      className={`product-card-media${
+                        product.id === 'infantil' ? ' is-white-bg' : ''
+                      }${
+                        product.id === 'infantil' && infantilColor === 'branco'
+                          ? ' is-color-branco'
+                          : ''
+                      }`}
+                    >
                       <img
-                        src={product.image}
+                        src={
+                          product.id === 'infantil'
+                            ? getInfantilColorOption(infantilColor).image
+                            : product.image
+                        }
                         alt={
                           product.id === 'veludo'
                             ? 'Kit de cabide de veludo preto antideslizante slim com gancho cromado e barra para calças — CABIDE BOM'
                             : product.id === 'madeira'
                             ? 'Kit de cabide de madeira natural maciça envernizada com gancho cromado e barra para calças — CABIDE BOM'
+                            : product.id === 'infantil'
+                            ? getInfantilColorOption(infantilColor).alt
                             : 'Kit de cabide de plástico preto fosco leve e prático com gancho curvo, encaixes laterais e barra reta — CABIDE BOM'
                         }
                         className={`product-card-img is-${product.id}`}
                       />
                     </div>
+                    {product.id === 'infantil' && (
+                      <div className="color-picker color-picker-card">
+                        <span className="color-picker-label">Escolha a cor:</span>
+                        <div
+                          className="color-picker-options"
+                          role="radiogroup"
+                          aria-label="Escolha a cor do Cabides Infantis"
+                        >
+                          {INFANTIL_COLOR_OPTIONS.map((c) => {
+                            const active = infantilColor === c.id;
+                            return (
+                              <button
+                                key={c.id}
+                                type="button"
+                                role="radio"
+                                aria-checked={active}
+                                className={`color-swatch-btn${active ? ' is-active' : ''}`}
+                                onClick={() => setInfantilColor(c.id)}
+                              >
+                                <span
+                                  className="color-swatch-dot"
+                                  style={{ background: c.swatch }}
+                                  aria-hidden="true"
+                                />
+                                <span>{c.label}</span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
                     <div className="product-card-body">
                       <span className="product-card-kicker">{product.kicker}</span>
                       <h3 className="product-card-title">{product.name}</h3>
@@ -1661,7 +1735,7 @@ export default function App() {
                       <div className="product-card-footer">
                         <div className="product-card-pricing">
                           <span className="product-card-from">
-                            A partir de ({product.kits[0].units} un)
+                            {product.kits[0].label}
                           </span>
                           <span className="product-card-price">
                             {formatBRL(startPrice)}
@@ -1672,7 +1746,14 @@ export default function App() {
                             <button
                               type="button"
                               className="btn btn-primary btn-site-buy"
-                              onClick={() => addToBag(product.id, product.kits[0].id, 1)}
+                              onClick={() =>
+                                addToBag(
+                                  product.id,
+                                  product.kits[0].id,
+                                  1,
+                                  product.id === 'infantil' ? infantilColor : undefined
+                                )
+                              }
                               aria-label={`Comprar ${product.name} pelo site`}
                             >
                               <svg
@@ -1749,6 +1830,8 @@ export default function App() {
                           ? 'Madeira Natural'
                           : detailModel === 'plastico'
                           ? 'Plástico Preto'
+                          : detailModel === 'infantil'
+                          ? 'Infantil'
                           : 'Veludo Preto'}{' '}
                         · {stage.step}
                       </p>
@@ -1758,7 +1841,7 @@ export default function App() {
                     </div>
 
                     <div className="showcase-media">
-                      <div className="loupe-frame">
+                      <div className={`loupe-frame${detailModel === 'infantil' ? ' is-white-bg' : ''}`}>
                         <img
                           src={stage.src}
                           alt={stage.alt}
@@ -1776,12 +1859,14 @@ export default function App() {
             <div
               className="showcase-nav"
               role="tablist"
-              aria-label={`Detalhes do cabide de ${
+              aria-label={`Detalhes do cabide ${
                 detailModel === 'madeira'
-                  ? 'madeira natural'
+                  ? 'de madeira natural'
                   : detailModel === 'plastico'
-                  ? 'plástico preto'
-                  : 'veludo preto'
+                  ? 'de plástico preto'
+                  : detailModel === 'infantil'
+                  ? 'infantil'
+                  : 'de veludo preto'
               }`}
             >
               {activeStages.map((stage, i) => (
@@ -1987,7 +2072,7 @@ export default function App() {
                   className="btn btn-ghost"
                   onClick={() => selectProduct(showcaseModel, true)}
                 >
-                  Ver kits
+                  Ver kit
                 </button>
               </div>
             </div>
@@ -2187,7 +2272,7 @@ export default function App() {
                     </div>
                   </article>
                 </>
-              ) : (
+              ) : showcaseModel === 'plastico' ? (
                 <>
                   <article className="bento-tile bento-tall is-photo-tile reveal-tile">
                     <img
@@ -2240,6 +2325,95 @@ export default function App() {
                     </div>
                   </article>
                 </>
+              ) : (
+                <>
+                  <article
+                    className={`bento-tile bento-tall is-white-bg reveal-tile${
+                      infantilColor === 'branco' ? ' is-color-branco' : ''
+                    }`}
+                  >
+                    <div
+                      className={`infantil-bento-stage${
+                        infantilColor === 'branco' ? ' is-color-branco' : ''
+                      }`}
+                    >
+                      <img
+                        src={getInfantilColorOption(infantilColor).image}
+                        alt={getInfantilColorOption(infantilColor).alt}
+                        className="infantil-bento-img"
+                      />
+                    </div>
+                    <div className="color-picker color-picker-bento">
+                      <span className="color-picker-label">Escolha a cor:</span>
+                      <div
+                        className="color-picker-options"
+                        role="radiogroup"
+                        aria-label="Escolha a cor dos Cabides Infantis"
+                      >
+                        {INFANTIL_COLOR_OPTIONS.map((c) => {
+                          const active = infantilColor === c.id;
+                          return (
+                            <button
+                              key={c.id}
+                              type="button"
+                              role="radio"
+                              aria-checked={active}
+                              className={`color-swatch-btn${active ? ' is-active' : ''}`}
+                              onClick={() => setInfantilColor(c.id)}
+                            >
+                              <span
+                                className="color-swatch-dot"
+                                style={{ background: c.swatch }}
+                                aria-hidden="true"
+                              />
+                              <span>{c.label}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                    <div className="bento-footer">
+                      <div>
+                        <h3 className="bento-title">Cabides Infantis</h3>
+                        <p className="bento-sub">
+                          Leve e prático para organizar roupas infantis, nas cores Rosa e Branco
+                        </p>
+                      </div>
+                    </div>
+                  </article>
+
+                  <article className="bento-tile bento-top is-white-bg reveal-tile">
+                    <div className="infantil-bento-stage is-compact">
+                      <img
+                        src="/assets/cabide/cabide-infantil-rosa.png"
+                        alt="Cabide infantil rosa CABIDE BOM"
+                        className="infantil-bento-img"
+                      />
+                    </div>
+                    <div className="bento-footer">
+                      <div>
+                        <h3 className="bento-title">Cor Rosa</h3>
+                        <p className="bento-sub">Cor padrão selecionada</p>
+                      </div>
+                    </div>
+                  </article>
+
+                  <article className="bento-tile bento-bottom is-white-bg reveal-tile">
+                    <div className="infantil-bento-stage is-compact">
+                      <img
+                        src="/assets/cabide/cabide-infantil-branco.png"
+                        alt="Cabide infantil branco CABIDE BOM"
+                        className="infantil-bento-img"
+                      />
+                    </div>
+                    <div className="bento-footer">
+                      <div>
+                        <h3 className="bento-title">Cor Branco</h3>
+                        <p className="bento-sub">Encaixes laterais e barra reta</p>
+                      </div>
+                    </div>
+                  </article>
+                </>
               )}
             </div>
           </div>
@@ -2248,44 +2422,104 @@ export default function App() {
         {/* SEÇÃO 5: Configurador de Kits & Pedido */}
         <section id="kits" className="order-section">
           <div className="container order-grid">
-            <div className="order-preview">
-              <div
-                className="order-stack"
-                aria-label={`Visualização de ${selectedProduct.name} — ${selectedKit.label}`}
-              >
-                {Array.from({ length: selectedKit.stackLayers }).map((_, i) => {
-                  const total = selectedKit.stackLayers;
-                  const offset = total - 1 - i;
-                  return (
+            <div
+              className={`order-preview${
+                selectedProduct.id === 'infantil' ? ' is-white-bg' : ''
+              }${
+                selectedProduct.id === 'infantil' && infantilColor === 'branco'
+                  ? ' is-color-branco'
+                  : ''
+              }`}
+            >
+              {selectedProduct.id === 'infantil' ? (
+                <>
+                  <div
+                    className="order-stack order-stack-single"
+                    aria-label={`Visualização de ${selectedProduct.name} — ${getInfantilColorOption(infantilColor).name} — ${selectedKit.label}`}
+                  >
                     <img
-                      key={`${selectedProduct.id}-${i}`}
-                      src={selectedProduct.image}
-                      alt={
-                        i === total - 1
-                          ? `${selectedProduct.name} organizador — ${selectedKit.label} CABIDE BOM`
-                          : ''
-                      }
-                      aria-hidden={i < total - 1}
-                      className="order-stack-img"
-                      style={{
-                        transform: `translate(${offset * 16}px, ${-offset * 12}px) scale(${1 - offset * 0.03})`,
-                        opacity:
-                          i === total - 1
-                            ? 1
-                            : Math.max(0.28, 0.72 - offset * 0.14),
-                        zIndex: i + 1,
-                      }}
+                      key={`infantil-${infantilColor}`}
+                      src={getInfantilColorOption(infantilColor).image}
+                      alt={getInfantilColorOption(infantilColor).alt}
+                      className="order-single-img"
                     />
-                  );
-                })}
-              </div>
-              <p className="order-preview-caption tabular">
-                {selectedKit.label} · {selectedProduct.previewNote}
-              </p>
+                  </div>
+                  <div className="color-picker">
+                    <span className="color-picker-label">Escolha a cor:</span>
+                    <div
+                      className="color-picker-options"
+                      role="radiogroup"
+                      aria-label="Escolha a cor dos Cabides Infantis"
+                    >
+                      {INFANTIL_COLOR_OPTIONS.map((c) => {
+                        const active = infantilColor === c.id;
+                        return (
+                          <button
+                            key={c.id}
+                            type="button"
+                            role="radio"
+                            aria-checked={active}
+                            className={`color-swatch-btn${active ? ' is-active' : ''}`}
+                            onClick={() => setInfantilColor(c.id)}
+                          >
+                            <span
+                              className="color-swatch-dot"
+                              style={{ background: c.swatch }}
+                              aria-hidden="true"
+                            />
+                            <span>{c.label}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                  <p className="order-preview-caption tabular">
+                    {selectedKit.label} · Cor {getInfantilColorOption(infantilColor).name}
+                  </p>
+                </>
+              ) : (
+                <>
+                  <div
+                    className="order-stack"
+                    aria-label={`Visualização de ${selectedProduct.name} — ${selectedKit.label}`}
+                  >
+                    {Array.from({ length: selectedKit.stackLayers }).map((_, i) => {
+                      const total = selectedKit.stackLayers;
+                      const offset = total - 1 - i;
+                      return (
+                        <img
+                          key={`${selectedProduct.id}-${i}`}
+                          src={selectedProduct.image}
+                          alt={
+                            i === total - 1
+                              ? `${selectedProduct.name} organizador — ${selectedKit.label} CABIDE BOM`
+                              : ''
+                          }
+                          aria-hidden={i < total - 1}
+                          className="order-stack-img"
+                          style={{
+                            transform: `translate(${offset * 16}px, ${-offset * 12}px) scale(${1 - offset * 0.03})`,
+                            opacity:
+                              i === total - 1
+                                ? 1
+                                : Math.max(0.28, 0.72 - offset * 0.14),
+                            zIndex: i + 1,
+                          }}
+                        />
+                      );
+                    })}
+                  </div>
+                  <p className="order-preview-caption tabular">
+                    {selectedKit.label} · {selectedProduct.previewNote}
+                  </p>
+                </>
+              )}
             </div>
 
             <div className="order-panel">
-              <p className="order-kicker">Kit de cabides · {selectedProduct.kicker} · Em estoque</p>
+              <p className="order-kicker">
+                {selectedKit.label} · {selectedProduct.kicker} · Em estoque
+              </p>
               <h2 className="section-title">{selectedProduct.name}</h2>
 
               <div className="config-group">
@@ -2321,7 +2555,7 @@ export default function App() {
                   return (
                     <>
                       <span className="order-price">
-                        {formatBRL(effectiveSelectedKitPrice * configQty)}
+                        {formatBRL(selectedTotalPrice)}
                       </span>
                       {activeFlash &&
                         typeof activeFlash.oldPrice === 'number' &&
@@ -2329,7 +2563,7 @@ export default function App() {
                         (activeFlash.discountPct ?? 0) > 0 && (
                           <>
                             <span className="flash-old-inline">
-                              {formatBRL(activeFlash.oldPrice * configQty)}
+                              {formatBRL(activeFlash.oldPrice)}
                             </span>
                             <span className="flash-label-inline">
                               Oferta Relâmpago · -{activeFlash.discountPct}%
@@ -2342,75 +2576,29 @@ export default function App() {
                 <span className="order-unit-price tabular">
                   {formatBRL(effectiveUnitPrice)} / unidade
                 </span>
-                {effectiveKitSavings > 0 && (
+                {effectiveKitSavings > 0.05 && (
                   <span className="order-savings tabular">
-                    Economize {formatBRL(effectiveKitSavings * configQty)}
+                    Economize {formatBRL(effectiveKitSavings)}
                   </span>
                 )}
               </div>
 
               <div className="config-group">
-                <span className="config-label">Escolha o tamanho do kit</span>
-                <div className="kit-grid" role="radiogroup" aria-label="Tamanho do kit">
-                  {selectedProduct.kits.map((kit) => {
-                    const active = selectedKit.id === kit.id;
-                    const kitDisplayPrice = getEffectiveKitPrice(
-                      selectedProduct.id,
-                      kit
-                    );
-                    return (
-                      <button
-                        key={kit.id}
-                        type="button"
-                        role="radio"
-                        aria-checked={active}
-                        className={`kit-option${active ? ' is-active' : ''}`}
-                        onClick={() => setSelectedKitId(kit.id)}
-                      >
-                        <div className="kit-option-top">
-                          <span className="kit-option-name">{kit.label}</span>
-                          <span className="kit-option-price">
-                            {formatBRL(kitDisplayPrice)}
-                          </span>
-                        </div>
-                        <span className="kit-option-sub">{kit.note}</span>
-                      </button>
-                    );
-                  })}
+                <div className="fixed-kit-summary">
+                  <div>
+                    <span className="fixed-kit-title">{selectedKit.label}</span>
+                    <span className="fixed-kit-sub">{selectedKit.note}</span>
+                  </div>
+                  <span className="fixed-kit-price tabular">
+                    {formatBRL(selectedTotalPrice)}
+                  </span>
                 </div>
-                {selectedProduct.id === 'plastico' && (
+                {(selectedProduct.id === 'plastico' ||
+                  selectedProduct.id === 'infantil') && (
                   <p className="kit-shipping-notice">
-                    Kits a partir de 20 unidades: frete grátis em SP e 40% de desconto no frete para os outros estados
+                    {selectedKit.label}: frete grátis em SP e 40% de desconto no frete para os outros estados
                   </p>
                 )}
-              </div>
-
-              <div className="config-group">
-                <span className="config-label">Quantidade de kits</span>
-                <div className="qty-control-row">
-                  <div className="qty-stepper">
-                    <button
-                      type="button"
-                      className="qty-stepper-btn"
-                      aria-label="Diminuir quantidade de kits"
-                      onClick={() => setConfigQty((q) => Math.max(1, q - 1))}
-                    >
-                      −
-                    </button>
-                    <span className="qty-stepper-val">{configQty}</span>
-                    <button
-                      type="button"
-                      className="qty-stepper-btn"
-                      aria-label="Aumentar quantidade de kits"
-                      onClick={() => setConfigQty((q) => q + 1)}
-                    >
-                      +
-                    </button>
-                  </div>
-                  <span className="order-unit-price tabular">
-                    Total de {selectedKit.units * configQty} cabides
-                  </span>
-                </div>
               </div>
 
               <div className="spec-list">
@@ -2434,24 +2622,18 @@ export default function App() {
                       </div>
                     );
                   }
-                  const totalWeight = Number((spec.weight * configQty).toFixed(3));
-                  const totalHeight = Math.ceil(spec.height * configQty);
                   return (
                     <>
                       <div className="spec-row">
                         <span className="spec-key">Peso ({selectedKit.label})</span>
                         <span className="spec-val tabular">
                           {fmtNum(spec.weight)} kg
-                          {configQty > 1 ? ` · total: ${fmtNum(totalWeight)} kg` : ''}
                         </span>
                       </div>
                       <div className="spec-row">
                         <span className="spec-key">Medidas da embalagem</span>
                         <span className="spec-val tabular">
                           {spec.length} × {spec.width} × {spec.height} cm
-                          {configQty > 1 && totalHeight <= 100
-                            ? ` · pacote: ${spec.length} × ${spec.width} × ${totalHeight} cm`
-                            : ''}
                         </span>
                       </div>
                     </>
@@ -2469,7 +2651,14 @@ export default function App() {
                 <button
                   type="button"
                   className="btn btn-primary btn-site-buy"
-                  onClick={() => addToBag(selectedProduct.id, selectedKit.id, configQty)}
+                  onClick={() =>
+                    addToBag(
+                      selectedProduct.id,
+                      selectedKit.id,
+                      1,
+                      selectedProduct.id === 'infantil' ? infantilColor : undefined
+                    )
+                  }
                 >
                   <svg
                     width="17"
@@ -2487,7 +2676,7 @@ export default function App() {
                     <path d="M16 10a4 4 0 0 1-8 0" />
                   </svg>
                   <span>
-                    Comprar agora — {formatBRL(selectedTotalPrice)}
+                    Comprar agora ({selectedKit.units} un) — {formatBRL(selectedTotalPrice)}
                   </span>
                 </button>
               </div>
@@ -2591,8 +2780,8 @@ export default function App() {
                 <span className="shipping-step-num">01</span>
                 <h3 className="shipping-step-title">Pedido pelo site</h3>
                 <p className="shipping-step-desc">
-                  Escolha o modelo e a quantidade de cabides e finalize seu pedido
-                  direto aqui no site com pagamento via Pix ou boleto.
+                  Escolha o modelo ideal e finalize seu pedido direto aqui no
+                  site com pagamento via Pix ou boleto.
                 </p>
               </article>
 
@@ -2765,7 +2954,7 @@ export default function App() {
         <div className="container footer-inner">
           <div className="footer-left">
             <span className="footer-brand">CABIDE BOM</span>
-            <span>Veludo Preto, Madeira Natural e Plástico Preto</span>
+            <span>Veludo Preto, Madeira Natural, Plástico Preto e Infantil</span>
             <span className="footer-cnpj tabular">CNPJ {displayCnpj}</span>
           </div>
           <div className="footer-right">
@@ -2825,9 +3014,16 @@ export default function App() {
           <button
             type="button"
             className="btn btn-primary btn-site-buy"
-            onClick={() => addToBag(selectedProduct.id, selectedKit.id, configQty)}
+            onClick={() =>
+              addToBag(
+                selectedProduct.id,
+                selectedKit.id,
+                1,
+                selectedProduct.id === 'infantil' ? infantilColor : undefined
+              )
+            }
           >
-            <span>Comprar</span>
+            <span>Comprar agora</span>
           </button>
         </div>
       </div>

@@ -33,6 +33,13 @@ interface SavedShippingSelection {
   deliveryTime?: number | null;
 }
 
+interface AdminOrderItemSummary {
+  productName: string;
+  label: string;
+  qty: number;
+  color: 'rosa' | 'branco' | null;
+}
+
 interface AdminOrderTrackingRow {
   orderCode: string;
   firstName: string;
@@ -49,6 +56,7 @@ interface AdminOrderTrackingRow {
   needsManualRefund: boolean;
   cancellationStatus: string | null;
   itemCount: number;
+  items?: AdminOrderItemSummary[];
   selectedShipping: SavedShippingSelection | null;
   meCartStatus: MeCartStatus;
   meCartLabel: string;
@@ -383,6 +391,32 @@ export default function AdminOrdersTab({ authHeaders }: AdminOrdersTabProps) {
                     {ord.statusLabel}
                   </span>
                 </div>
+
+                {Array.isArray(ord.items) && ord.items.length > 0 && (
+                  <ul className="admin-order-items-list" aria-label="Itens do pedido">
+                    {ord.items.map((it, idx) => (
+                      <li key={`${ord.orderCode}-it-${idx}`} className="admin-order-item-row">
+                        <span className="tabular admin-order-item-qty">{it.qty}×</span>
+                        <span className="admin-order-item-text">
+                          <strong>{it.productName}</strong>
+                          {it.label ? ` · ${it.label}` : ''}
+                        </span>
+                        {it.color && (
+                          <span className="admin-order-color-badge">
+                            <span
+                              className="admin-color-dot"
+                              style={{
+                                background: it.color === 'rosa' ? '#ff8fbe' : '#f4f6fa',
+                              }}
+                              aria-hidden="true"
+                            />
+                            {it.color === 'rosa' ? 'Rosa' : 'Branco'}
+                          </span>
+                        )}
+                      </li>
+                    ))}
+                  </ul>
+                )}
 
                 {ord.needsManualRefund && (
                   <p className="cancel-admin-alert">

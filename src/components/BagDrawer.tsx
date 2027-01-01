@@ -13,10 +13,11 @@ import {
 } from '../utils/metaPixel';
 
 export interface BagItem {
-  productId: 'veludo' | 'madeira' | 'plastico';
+  productId: 'veludo' | 'madeira' | 'plastico' | 'infantil';
   productName: string;
   kitId: string;
   label: string;
+  color?: 'rosa' | 'branco';
   units: number;
   qty: number;
   maxQty?: number;
@@ -60,8 +61,17 @@ interface BagDrawerProps {
   userAddresses: CustomerAddress[];
   authToken: string;
   onClose: () => void;
-  onUpdateQty: (productId: 'veludo' | 'madeira' | 'plastico', kitId: string, delta: number) => void;
-  onRemoveItem: (productId: 'veludo' | 'madeira' | 'plastico', kitId: string) => void;
+  onUpdateQty: (
+    productId: 'veludo' | 'madeira' | 'plastico' | 'infantil',
+    kitId: string,
+    delta: number,
+    color?: 'rosa' | 'branco'
+  ) => void;
+  onRemoveItem: (
+    productId: 'veludo' | 'madeira' | 'plastico' | 'infantil',
+    kitId: string,
+    color?: 'rosa' | 'branco'
+  ) => void;
   onClearBag: () => void;
   onOrderCreated?: (orderCode: string) => void;
 }
@@ -196,8 +206,10 @@ export default function BagDrawer({
     () => items.reduce((sum, it) => sum + it.qty, 0),
     [items]
   );
+  const usesPlasticoRule = (id: BagItem['productId']) =>
+    id === 'plastico' || id === 'infantil';
   const hasPlastico = useMemo(
-    () => items.some((it) => it.productId === 'plastico'),
+    () => items.some((it) => usesPlasticoRule(it.productId)),
     [items]
   );
   const hasOtherProducts = useMemo(
@@ -205,14 +217,6 @@ export default function BagDrawer({
     [items]
   );
   const isMixedCart = hasPlastico && hasOtherProducts;
-  const maxPlasticoUnits = useMemo(
-    () =>
-      items.reduce(
-        (max, it) => (it.productId === 'plastico' && it.units > max ? it.units : max),
-        0
-      ),
-    [items]
-  );
   const selectedQuote = useMemo(
     () => quotes.find((q) => q.id === selectedQuoteId) || null,
     [quotes, selectedQuoteId]
@@ -540,6 +544,7 @@ export default function BagDrawer({
           items: items.map((it) => ({
             productId: it.productId,
             kitId: it.kitId,
+            ...(it.color ? { color: it.color } : {}),
             qty: it.qty,
             price: Number(it.unitPrice.toFixed(2)),
           })),
@@ -765,15 +770,9 @@ export default function BagDrawer({
             <span>
               {!hasPlastico
                 ? 'Frete grátis para todo o Brasil'
-                : maxPlasticoUnits >= 100
-                ? 'Kit 100: frete grátis em SP e R$ 9,90 fixo fora de SP'
-                : maxPlasticoUnits >= 20
-                ? isMixedCart
-                  ? 'Carrinho misto: plástico grátis em SP e 40% off fora de SP'
-                  : 'Kits a partir de 20 un: frete grátis em SP e 40% off fora de SP'
                 : isMixedCart
-                ? 'Carrinho misto: frete proporcional ao plástico (veludo/madeira grátis)'
-                : 'Kit 10 unidades: frete integral pelo Melhor Envio'}
+                ? 'Carrinho misto: grátis em SP e 40% off fora de SP'
+                : 'Kit 20 unidades: frete grátis em SP e 40% off fora de SP'}
             </span>
             {(!hasPlastico || (hasPlastico && shippingFee === 0 && selectedQuote)) && (
               <div className="shipping-track" aria-hidden="true">
@@ -1105,13 +1104,17 @@ export default function BagDrawer({
             <>
               {items.map((item) => (
                 <div
-                  key={`${item.productId}-${item.kitId}`}
+                  key={`${item.productId}-${item.kitId}-${item.color || ''}`}
                   className="bag-item"
                 >
                   <img
                     src={item.image}
                     alt={item.productName}
-                    className="bag-item-thumb"
+                    className={`bag-item-thumb${item.productId === 'infantil' ? ' is-white-bg' : ''}${
+                      item.productId === 'infantil' && item.color === 'branco'
+                        ? ' is-color-branco'
+                        : ''
+                    }`}
                   />
                   <div className="bag-item-info">
                     <div className="bag-item-name">{item.productName}</div>
@@ -1131,7 +1134,7 @@ export default function BagDrawer({
                           className="qty-btn"
                           aria-label={`Diminuir quantidade de ${item.productName}`}
                           onClick={() =>
-                            onUpdateQty(item.productId, item.kitId, -1)
+                            onUpdateQty(item.productId, item.kitId, -1, item.color)
                           }
                         >
                           −
@@ -1143,7 +1146,7 @@ export default function BagDrawer({
                           disabled={item.qty >= (item.maxQty ?? 50)}
                           aria-label={`Aumentar quantidade de ${item.productName}`}
                           onClick={() =>
-                            onUpdateQty(item.productId, item.kitId, 1)
+                            onUpdateQty(item.productId, item.kitId, 1, item.color)
                           }
                         >
                           +
@@ -1151,7 +1154,9 @@ export default function BagDrawer({
                         <button
                           type="button"
                           className="link-btn"
-                          onClick={() => onRemoveItem(item.productId, item.kitId)}
+                          onClick={() =>
+                            onRemoveItem(item.productId, item.kitId, item.color)
+                          }
                         >
                           Remover
                         </button>

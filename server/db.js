@@ -1306,7 +1306,10 @@ export const db = {
   async listReviews(productFilter = '') {
     if (mode === 'mysql' && pool) {
       const hasFilter =
-        productFilter === 'veludo' || productFilter === 'madeira' || productFilter === 'plastico';
+        productFilter === 'veludo' ||
+        productFilter === 'madeira' ||
+        productFilter === 'plastico' ||
+        productFilter === 'infantil';
       const [allRows] = await pool.execute(
         'SELECT * FROM reviews ORDER BY created_at DESC LIMIT 500'
       );
@@ -1324,7 +1327,10 @@ export const db = {
       .slice()
       .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
     const filtered =
-      productFilter === 'veludo' || productFilter === 'madeira' || productFilter === 'plastico'
+      productFilter === 'veludo' ||
+      productFilter === 'madeira' ||
+      productFilter === 'plastico' ||
+      productFilter === 'infantil'
         ? all.filter((r) => r.productId === productFilter)
         : all;
     return { all, filtered };

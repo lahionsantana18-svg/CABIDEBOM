@@ -1093,7 +1093,7 @@ a {
 
 .collection-grid {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 24px;
   margin-top: 32px;
 }
@@ -1145,6 +1145,247 @@ a {
 
 :root[data-theme='dark'] .product-card-img.is-plastico {
   filter: drop-shadow(0 20px 28px rgba(0, 0, 0, 0.55)) drop-shadow(0 0 14px rgba(242, 240, 236, 0.14));
+}
+
+.product-card-media.is-white-bg,
+.order-preview.is-white-bg,
+.loupe-frame.is-white-bg,
+.bento-tile.is-white-bg,
+.infantil-bento-stage,
+.bag-item-thumb.is-white-bg {
+  background: var(--surface);
+}
+
+.order-preview.is-white-bg {
+  aspect-ratio: auto;
+  min-height: 360px;
+  padding: 28px 20px 24px;
+}
+
+/* True-transparent RGBA cutouts: drop-shadow now hugs the exact curved hanger contour, just like the velvet hanger */
+.product-card-media.is-white-bg.is-color-branco,
+.order-preview.is-white-bg.is-color-branco,
+.bento-tile.is-white-bg.is-color-branco .infantil-bento-stage,
+.infantil-bento-stage.is-color-branco,
+.bag-item-thumb.is-white-bg.is-color-branco {
+  background: var(--surface);
+}
+
+.product-card-media.is-white-bg .product-card-img.is-infantil,
+.order-preview.is-white-bg .order-single-img,
+.infantil-bento-stage .infantil-bento-img {
+  filter: drop-shadow(0 16px 26px rgba(20, 20, 19, 0.14));
+}
+
+.product-card-media.is-white-bg.is-color-branco .product-card-img,
+.order-preview.is-white-bg.is-color-branco .order-single-img,
+.infantil-bento-stage.is-color-branco .infantil-bento-img,
+.hanger-hero-img.is-color-branco {
+  mix-blend-mode: normal;
+  filter: drop-shadow(0 14px 24px rgba(20, 20, 19, 0.18));
+}
+
+.bag-item-thumb.is-white-bg.is-color-branco {
+  padding: 4px;
+  object-fit: contain;
+  border: 1px solid rgba(20, 20, 19, 0.08);
+  filter: drop-shadow(0 2px 5px rgba(20, 20, 19, 0.16));
+}
+
+.order-stack-single {
+  height: auto;
+  min-height: 0;
+  width: min(100%, 460px);
+}
+
+.order-single-img {
+  width: 100%;
+  max-width: 440px;
+  max-height: 300px;
+  height: auto;
+  object-fit: contain;
+  display: block;
+  margin: 0 auto;
+  user-select: none;
+}
+
+@media (max-width: 640px) {
+  .order-preview.is-white-bg {
+    min-height: 0;
+    padding: 24px 16px 22px;
+  }
+
+  .order-single-img {
+    max-height: 220px;
+  }
+}
+
+.color-picker {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  margin-top: 18px;
+}
+
+.color-picker-card {
+  margin-top: 0;
+  padding: 14px 20px 0;
+}
+
+.color-picker-bento {
+  margin-top: 0;
+  padding: 0 24px 12px;
+  align-items: flex-start;
+}
+
+.color-picker-label {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text-muted);
+  letter-spacing: 0.01em;
+}
+
+.color-picker-options {
+  display: inline-flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 10px;
+}
+
+.color-swatch-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 40px;
+  padding: 8px 16px;
+  border-radius: 999px;
+  border: 1.5px solid var(--border);
+  background: #ffffff;
+  color: #141413;
+  font-size: 12.5px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  cursor: pointer;
+  transition: border-color 160ms var(--ease-out), box-shadow 160ms var(--ease-out), transform 140ms var(--ease-out);
+}
+
+@media (max-width: 640px) {
+  .color-swatch-btn {
+    min-height: 44px;
+    padding: 10px 18px;
+    font-size: 13px;
+  }
+}
+
+.color-swatch-btn:hover {
+  border-color: rgba(20, 20, 19, 0.45);
+}
+
+.color-swatch-btn.is-active {
+  border-color: #141413;
+  box-shadow: 0 0 0 2px rgba(20, 20, 19, 0.14);
+}
+
+.color-swatch-dot {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  border: 1px solid rgba(20, 20, 19, 0.22);
+  flex-shrink: 0;
+}
+
+.admin-order-items-list {
+  list-style: none;
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--bg-soft, rgba(20, 20, 19, 0.03));
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.admin-order-item-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 13px;
+  line-height: 1.35;
+}
+
+.admin-order-item-qty {
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.admin-order-item-text {
+  color: var(--text);
+  flex: 1 1 auto;
+}
+
+.admin-order-color-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: #ffffff;
+  color: #141413;
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+.admin-color-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  border: 1px solid rgba(20, 20, 19, 0.25);
+  flex-shrink: 0;
+}
+
+.order-preview.is-white-bg .order-preview-caption,
+.bento-tile.is-white-bg .bento-title,
+.bento-tile.is-white-bg .bento-sub {
+  color: var(--text);
+}
+
+.order-preview.is-white-bg .color-picker-label,
+.bento-tile.is-white-bg .color-picker-label,
+.bento-tile.is-white-bg .bento-sub {
+  color: var(--text-muted);
+}
+
+.infantil-bento-stage {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px 24px 12px;
+  background: var(--surface);
+  min-height: 220px;
+}
+
+.infantil-bento-stage.is-compact {
+  min-height: 140px;
+  padding: 16px 20px 8px;
+}
+
+.infantil-bento-img {
+  width: 100%;
+  max-width: 340px;
+  max-height: 240px;
+  object-fit: contain;
+  display: block;
+  filter: drop-shadow(0 8px 18px rgba(20, 20, 19, 0.08));
+}
+
+.infantil-bento-stage.is-compact .infantil-bento-img {
+  max-width: 220px;
+  max-height: 130px;
 }
 
 .product-card-body {
@@ -2056,6 +2297,40 @@ a {
   font-weight: 500;
   color: var(--text-secondary);
   margin-bottom: 10px;
+}
+
+.fixed-kit-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 16px;
+  border-radius: var(--radius-btn);
+  border: 1px solid var(--border);
+  background: var(--surface-elevated);
+}
+
+.fixed-kit-title {
+  display: block;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.fixed-kit-sub {
+  display: block;
+  font-size: 12.5px;
+  color: var(--text-muted);
+  margin-top: 2px;
+}
+
+.fixed-kit-price {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--text);
+  white-space: nowrap;
 }
 
 .kit-grid {

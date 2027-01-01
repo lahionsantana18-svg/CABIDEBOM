@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 
 export interface FlashDeal {
-  productId: 'veludo' | 'madeira' | 'plastico';
+  productId: 'veludo' | 'madeira' | 'plastico' | 'infantil';
   kitId: string;
   name: string;
   kitLabel: string;

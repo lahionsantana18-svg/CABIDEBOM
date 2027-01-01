@@ -8,7 +8,7 @@ export interface SeoProductKit {
 }
 
 export interface SeoProductEntry {
-  id: 'veludo' | 'madeira' | 'plastico';
+  id: 'veludo' | 'madeira' | 'plastico' | 'infantil';
   name: string;
   description: string;
   image: string;
@@ -17,7 +17,7 @@ export interface SeoProductEntry {
 
 interface SeoHeadProps {
   activeSection: string;
-  selectedProductId: 'veludo' | 'madeira' | 'plastico';
+  selectedProductId: 'veludo' | 'madeira' | 'plastico' | 'infantil';
   products: SeoProductEntry[];
 }
 
@@ -65,14 +65,21 @@ function upsertCanonical(href: string): void {
 
 function getRouteMeta(
   section: string,
-  selectedProductId: 'veludo' | 'madeira' | 'plastico',
+  selectedProductId: 'veludo' | 'madeira' | 'plastico' | 'infantil',
   origin: string
 ): RouteMeta {
   const veludoImg = toAbsoluteUrl(origin, '/assets/cabide/cabide-hero.png');
   const madeiraImg = toAbsoluteUrl(origin, '/assets/cabide/cabide-madeira.png');
   const plasticoImg = toAbsoluteUrl(origin, '/assets/cabide/cabide-plastico.png');
+  const infantilImg = toAbsoluteUrl(
+    origin,
+    '/assets/cabide/cabide-infantil-rosa.png'
+  );
   const isMadeira = selectedProductId === 'madeira';
   const isPlastico = selectedProductId === 'plastico';
+  const isInfantil = selectedProductId === 'infantil';
+  void infantilImg;
+  void isInfantil;
 
   switch (section) {
     case '#colecao':

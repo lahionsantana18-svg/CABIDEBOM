@@ -5,7 +5,7 @@ interface Point3D {
   z: number;
 }
 
-export type SpecsCanvasMode = 'veludo' | 'madeira' | 'plastico';
+export type SpecsCanvasMode = 'veludo' | 'madeira' | 'plastico' | 'infantil';
 
 export function initSpecsCanvas(
   canvas: HTMLCanvasElement | null,

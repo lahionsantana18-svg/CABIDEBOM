@@ -116,46 +116,39 @@ Informações oficiais da CABIDE BOM (use exatamente estes dados para dúvidas s
    - Perfil ultrafino (aproximadamente 0,5 cm), economiza espaço no varão.
    - Gancho metálico cromado giratório 360° com ponta arredondada.
    - Cavas laterais para alças finas e barra inferior para calças.
-   - Kits e preços:
+   - Kit e preço (opção única fixa):
      • Kit 10 unidades: R$ 49,90 (R$ 4,99/un)
-     • Kit 20 unidades: R$ 89,90 (mais escolhido)
-     • Kit 50 unidades: R$ 189,90 (frete grátis)
-     • Kit 100 unidades: R$ 349,90 (frete grátis)
 
 2. Cabide de Madeira Natural:
    - Madeira maciça natural envernizada, corpo encorpado e firme.
    - Ideal para blazers, casacos, jaquetas e ternos sem deformar os ombros.
    - Gancho cromado giratório com ponta arredondada, cavas laterais e barra inferior firme para calças.
-   - Kits e preços:
-     • Kit 6 unidades: R$ 54,90 (R$ 9,15/un)
-     • Kit 12 unidades: R$ 99,90 (mais escolhido)
-     • Kit 24 unidades: R$ 189,90 (frete grátis)
-     • Kit 50 unidades: R$ 369,90 (frete grátis)
+   - Kit e preço (opção única fixa):
+     • Kit 10 unidades: R$ 84,90 (R$ 8,49/un)
 
 3. Cabide de Plástico Preto:
    - Leve e prático, indicado para roupas leves, como camisas e camisetas.
    - Cor preta em acabamento fosco, com gancho curvo na mesma cor, barra inferior reta para calças e saias, e encaixes laterais para alças.
-   - Kits e preços (frete calculado pelo Melhor Envio; não possui frete grátis):
-     • Kit 10 unidades: R$ 15,90
+   - Kit e preço (opção única fixa):
      • Kit 20 unidades: R$ 29,90 (Oferta Relâmpago)
-     • Kit 30 unidades: R$ 42,90
-     • Kit 50 unidades: R$ 67,90
-     • Kit 100 unidades: R$ 124,90
 
-4. Frete e entrega:
+4. Cabides Infantis:
+   - Leve e prático para roupas infantis, disponível nas cores Rosa e Branco, com encaixes laterais para alças e barra inferior reta.
+   - Kit e preço (opção única fixa):
+     • Kit 20 unidades: R$ 29,90
+
+5. Frete e entrega:
    - Cabide de Veludo Preto e Cabide de Madeira Natural têm frete grátis para todo o Brasil.
-   - Regras de frete do Cabide de Plástico Preto:
-     • Kit 10 unidades: frete inteiro em qualquer estado.
-     • Kits de 20, 30 e 50 unidades: frete grátis no estado de São Paulo (SP) e 40% de desconto no frete (cliente paga 60%) nos demais estados.
-     • Kit 100 unidades: frete grátis em SP e frete fixo de R$ 9,90 nos demais estados.
-     • Carrinho misto (com Veludo ou Madeira): o frete do pacote inteiro é calculado pelo Melhor Envio e a regra acima vale somente sobre a parte proporcional ao peso do Cabide de Plástico Preto (Veludo e Madeira continuam com frete grátis).
+   - Regras de frete do Cabide de Plástico Preto e Cabides Infantis (Kit 20 unidades):
+     • Frete grátis no estado de São Paulo (SP) e 40% de desconto no frete (cliente paga 60%) nos demais estados.
+     • Carrinho misto (com Veludo ou Madeira): o frete do pacote inteiro é calculado pelo Melhor Envio e a regra acima vale somente sobre a parte proporcional ao peso do Plástico Preto/Infantil (Veludo e Madeira continuam com frete grátis).
    - Envio após confirmação do pagamento.
    - Após confirmar o recebimento da encomenda em "Meus pedidos", o cliente pode avaliar o produto comprado.
 
-5. Como pedir e pagamento:
-   - O cliente pode finalizar direto no site (Pix ou Boleto via Banco Cora) ou tirar dúvidas pelo WhatsApp oficial da CABIDE BOM: (11) 93234-3284 (https://wa.me/5511932343284).
+6. Como pedir e pagamento:
+   - O cliente finaliza direto no site (Pix ou Boleto via Banco Cora) ou tira dúvidas pelo suporte no WhatsApp oficial da CABIDE BOM: (11) 93234-3284 (https://wa.me/5511932343284).
 
-5. Garantia:
+7. Garantia:
    - 30 dias de satisfação garantida (troca ou reembolso sem burocracia).
    - 90 dias contra defeitos de fabricação.`;
 
@@ -1356,18 +1349,9 @@ const SHIPPING_PACKAGES_KEY = 'shipping_packages_v1';
 // Initial per-variation shipping dimensions (single source of truth persisted in store_settings)
 const DEFAULT_SHIPPING_PACKAGES = {
   'veludo-10': { weight: 0.8, length: 44, width: 28, height: 10 },
-  'veludo-20': { weight: 1.45, length: 44, width: 28, height: 14 },
-  'veludo-50': { weight: 3.4, length: 44, width: 28, height: 22 },
-  'veludo-100': { weight: 6.65, length: 44, width: 28, height: 36 },
-  'madeira-6': { weight: 0.99, length: 46, width: 30, height: 12 },
-  'madeira-12': { weight: 1.83, length: 46, width: 30, height: 16 },
-  'madeira-24': { weight: 3.51, length: 46, width: 30, height: 24 },
-  'madeira-50': { weight: 7.15, length: 46, width: 30, height: 40 },
-  'plastico-10': { weight: 0.58, length: 42, width: 24, height: 8 },
+  'madeira-10': { weight: 1.55, length: 46, width: 30, height: 15 },
   'plastico-20': { weight: 1.08, length: 42, width: 24, height: 12 },
-  'plastico-30': { weight: 1.58, length: 42, width: 24, height: 16 },
-  'plastico-50': { weight: 2.6, length: 42, width: 24, height: 24 },
-  'plastico-100': { weight: 5.1, length: 42, width: 24, height: 42 },
+  'infantil-20': { weight: 1.08, length: 42, width: 24, height: 12 },
 };
 
 function parseShippingNumber(raw, min, max, label) {
@@ -1473,7 +1457,7 @@ async function getNormalizedShippingPackagesMap() {
 function buildPackageFromOrderItems(rawItems, packagesMap = DEFAULT_SHIPPING_PACKAGES, priceResolver = null) {
   const validItems = Array.isArray(rawItems) && rawItems.length > 0
     ? rawItems
-    : [{ productId: 'veludo', kitId: 'veludo-20', qty: 1 }];
+    : [{ productId: 'veludo', kitId: 'veludo-10', qty: 1 }];
 
   let totalWeight = 0;
   let totalValue = 0;
@@ -1486,7 +1470,12 @@ function buildPackageFromOrderItems(rawItems, packagesMap = DEFAULT_SHIPPING_PAC
 
   for (const it of validItems) {
     const productId = it?.productId;
-    if (productId !== 'veludo' && productId !== 'madeira' && productId !== 'plastico') {
+    if (
+      productId !== 'veludo' &&
+      productId !== 'madeira' &&
+      productId !== 'plastico' &&
+      productId !== 'infantil'
+    ) {
       return {
         ok: false,
         error: 'Produto inválido no cálculo de frete.',
@@ -1671,7 +1660,11 @@ const PRODUCT_NAMES = {
   veludo: 'Cabide de Veludo Preto',
   madeira: 'Cabide de Madeira Natural',
   plastico: 'Cabide de Plástico Preto',
+  infantil: 'Cabides Infantis',
 };
+
+const usesPlasticoShippingRule = (productId) =>
+  productId === 'plastico' || productId === 'infantil';
 
 function roundMoneyCents(value) {
   const num = Number(value);
@@ -1704,6 +1697,8 @@ function resolveIsSaoPauloDestination(postalCode, stateAbbr) {
 
 function getPlasticoCartSummary(items, packagesMap = DEFAULT_SHIPPING_PACKAGES) {
   let hasPlastico = false;
+  let hasPlasticoModel = false;
+  let hasInfantilModel = false;
   let hasOtherProducts = false;
   let maxPlasticoUnits = 0;
   let plasticoWeight = 0;
@@ -1720,8 +1715,10 @@ function getPlasticoCartSummary(items, packagesMap = DEFAULT_SHIPPING_PACKAGES) 
     const weight = Number(spec?.weight);
     const itemWeight = Number.isFinite(weight) && weight > 0 ? weight * qty : 0;
 
-    if (productId === 'plastico') {
+    if (usesPlasticoShippingRule(productId)) {
       hasPlastico = true;
+      if (productId === 'plastico') hasPlasticoModel = true;
+      if (productId === 'infantil') hasInfantilModel = true;
       if (kit?.units && kit.units > maxPlasticoUnits) {
         maxPlasticoUnits = kit.units;
       }
@@ -1784,10 +1781,23 @@ function calculatePlasticoShippingBreakdown({
     ? roundMoneyCents(realPrice * summary.plasticoShareRatio)
     : realPrice;
 
+  const ruleSubject =
+    summary.hasInfantilModel && !summary.hasPlasticoModel
+      ? 'Cabides Infantis'
+      : summary.hasInfantilModel && summary.hasPlasticoModel
+      ? 'itens com frete calculado'
+      : 'Cabide de Plástico Preto';
+  const ruleSubjectShort =
+    summary.hasInfantilModel && !summary.hasPlasticoModel
+      ? 'infantil'
+      : summary.hasInfantilModel && summary.hasPlasticoModel
+      ? 'plástico/infantil'
+      : 'plástico';
+
   let chargedPrice = plasticoRealShare;
   let ruleCode = summary.isMixed ? 'mixed_full' : 'full';
   let ruleLabel = summary.isMixed
-    ? 'Frete proporcional ao Cabide de Plástico Preto'
+    ? `Frete proporcional ao ${ruleSubject}`
     : '';
   let discountPct = 0;
 
@@ -1795,7 +1805,7 @@ function calculatePlasticoShippingBreakdown({
     chargedPrice = plasticoRealShare;
     ruleCode = summary.isMixed ? 'mixed_full' : 'full';
     ruleLabel = summary.isMixed
-      ? 'Frete proporcional ao Cabide de Plástico Preto (veludo/madeira grátis)'
+      ? `Frete proporcional ao ${ruleSubject} (veludo/madeira grátis)`
       : 'Frete integral (kit de 10 unidades)';
     discountPct = 0;
   } else if (summary.maxPlasticoUnits >= 20 && summary.maxPlasticoUnits < 100) {
@@ -1808,7 +1818,7 @@ function calculatePlasticoShippingBreakdown({
       chargedPrice = roundMoneyCents(plasticoRealShare * 0.6);
       ruleCode = 'discount_40';
       ruleLabel = summary.isMixed
-        ? 'Frete com 40% de desconto na parte do plástico'
+        ? `Frete com 40% de desconto na parte do ${ruleSubjectShort}`
         : 'Frete com 40% de desconto';
       discountPct = 40;
     }
@@ -1854,22 +1864,15 @@ function calculatePlasticoShippingBreakdown({
 const OFFICIAL_KIT_CATALOG = {
   veludo: {
     'veludo-10': { units: 10, price: 49.9, label: 'Kit 10 unidades' },
-    'veludo-20': { units: 20, price: 89.9, label: 'Kit 20 unidades' },
-    'veludo-50': { units: 50, price: 189.9, label: 'Kit 50 unidades' },
-    'veludo-100': { units: 100, price: 349.9, label: 'Kit 100 unidades' },
   },
   madeira: {
-    'madeira-6': { units: 6, price: 54.9, label: 'Kit 6 unidades' },
-    'madeira-12': { units: 12, price: 99.9, label: 'Kit 12 unidades' },
-    'madeira-24': { units: 24, price: 189.9, label: 'Kit 24 unidades' },
-    'madeira-50': { units: 50, price: 369.9, label: 'Kit 50 unidades' },
+    'madeira-10': { units: 10, price: 84.9, label: 'Kit 10 unidades' },
   },
   plastico: {
-    'plastico-10': { units: 10, price: 15.9, label: 'Kit 10 unidades' },
     'plastico-20': { units: 20, price: 29.9, label: 'Kit 20 unidades' },
-    'plastico-30': { units: 30, price: 42.9, label: 'Kit 30 unidades' },
-    'plastico-50': { units: 50, price: 67.9, label: 'Kit 50 unidades' },
-    'plastico-100': { units: 100, price: 124.9, label: 'Kit 100 unidades' },
+  },
+  infantil: {
+    'infantil-20': { units: 20, price: 29.9, label: 'Kit 20 unidades' },
   },
 };
 
@@ -2187,7 +2190,7 @@ async function verifyAndSyncCoraOrder(orderCode, { expectedInvoiceId = null } = 
     activeCoraSyncLocks.delete(orderCode);
   }
 }
-const ALLOWED_CLICK_PRODUCTS = new Set(['veludo', 'madeira', 'plastico', 'oferta_relampago']);
+const ALLOWED_CLICK_PRODUCTS = new Set(['veludo', 'madeira', 'plastico', 'infantil', 'oferta_relampago']);
 const CLICK_RETENTION_MS = 35 * 24 * 60 * 60 * 1000;
 const MAX_STORED_CLICKS = 25000;
 const FLASH_SALE_NORMAL_PRICES = {
@@ -2344,6 +2347,7 @@ function computeReviewStats(reviews) {
     veludo: { count: 0, sum: 0, average: 0 },
     madeira: { count: 0, sum: 0, average: 0 },
     plastico: { count: 0, sum: 0, average: 0 },
+    infantil: { count: 0, sum: 0, average: 0 },
   };
 
   for (const r of reviews) {
@@ -2351,7 +2355,12 @@ function computeReviewStats(reviews) {
     if (rating < 1) continue;
     distribution[rating] += 1;
     sum += rating;
-    if (r.productId === 'veludo' || r.productId === 'madeira' || r.productId === 'plastico') {
+    if (
+      r.productId === 'veludo' ||
+      r.productId === 'madeira' ||
+      r.productId === 'plastico' ||
+      r.productId === 'infantil'
+    ) {
       byProduct[r.productId].count += 1;
       byProduct[r.productId].sum += rating;
     }
@@ -3608,24 +3617,19 @@ async function startServer() {
       activeFlash = normalizeFlashSaleState(null, Date.now());
     }
 
-    const resolveAuthoritativeKitPrice = (prodId, kId, basePrice) => {
-      if (prodId === 'veludo' && kId === 'veludo-20') {
-        return activeFlash.active
-          ? activeFlash.veludoPrice
-          : activeFlash.veludoNormalPrice;
-      }
-      if (prodId === 'madeira' && kId === 'madeira-12') {
-        return activeFlash.active
-          ? activeFlash.madeiraPrice
-          : activeFlash.madeiraNormalPrice;
-      }
+    const resolveAuthoritativeKitPrice = (_prodId, _kId, basePrice) => {
       return basePrice;
     };
 
     const items = [];
     for (const item of rawItems) {
       const productId = item?.productId;
-      if (productId !== 'veludo' && productId !== 'madeira' && productId !== 'plastico') {
+      if (
+        productId !== 'veludo' &&
+        productId !== 'madeira' &&
+        productId !== 'plastico' &&
+        productId !== 'infantil'
+      ) {
         res.status(400).json({ error: 'Produto inválido no pedido.' });
         return;
       }
@@ -3655,11 +3659,17 @@ async function startServer() {
         });
         return;
       }
+      const rawColor =
+        productId === 'infantil' ? sanitizeText(String(item?.color ?? ''), 20).toLowerCase() : '';
+      const validColor = rawColor === 'branco' ? 'branco' : productId === 'infantil' ? 'rosa' : '';
+      const colorLabel =
+        validColor === 'branco' ? 'Branco' : validColor === 'rosa' ? 'Rosa' : '';
       items.push({
         productId,
         productName: PRODUCT_NAMES[productId],
         kitId,
-        label: officialKit.label,
+        label: colorLabel ? `${officialKit.label} · ${colorLabel}` : officialKit.label,
+        ...(validColor ? { color: validColor } : {}),
         units: officialKit.units,
         qty,
         price: Number(authoritativePrice.toFixed(2)),
@@ -3669,7 +3679,7 @@ async function startServer() {
     const itemsSubtotal = Number(
       items.reduce((sum, it) => sum + it.price * it.qty, 0).toFixed(2)
     );
-    const hasPlastico = items.some((it) => it.productId === 'plastico');
+    const hasPlastico = items.some((it) => usesPlasticoShippingRule(it.productId));
     const hasOtherProducts = items.some(
       (it) => it.productId === 'veludo' || it.productId === 'madeira'
     );
@@ -5573,8 +5583,8 @@ async function startServer() {
         Array.isArray(order.items) &&
         order.items.some(
           (it) =>
-            it?.productId === 'plastico' ||
-            /pl[áa]stico/i.test(String(it?.productName || it?.name || ''))
+            usesPlasticoShippingRule(it?.productId) ||
+            /pl[áa]stico|infantil/i.test(String(it?.productName || it?.name || ''))
         );
       const rawSelectionReal =
         orderShippingSelection?.realShipping ?? orderShippingSelection?.price;
@@ -5727,6 +5737,15 @@ async function startServer() {
           itemCount: Array.isArray(ord.items)
             ? ord.items.reduce((sum, it) => sum + Number(it?.qty || 1), 0)
             : 0,
+          items: Array.isArray(ord.items)
+            ? ord.items.slice(0, 30).map((it) => ({
+                productName: sanitizeText(it?.productName || it?.name || 'Produto', 80),
+                label: sanitizeText(it?.label || '', 80),
+                qty: Math.max(1, Number(it?.qty || 1)),
+                color:
+                  it?.color === 'rosa' || it?.color === 'branco' ? it.color : null,
+              }))
+            : [],
           selectedShipping,
           meCartStatus: meInfo.status,
           meCartLabel: meInfo.label,
@@ -6152,7 +6171,10 @@ async function startServer() {
         String(b.createdAt).localeCompare(String(a.createdAt))
       );
       const filtered =
-        productFilter === 'veludo' || productFilter === 'madeira' || productFilter === 'plastico'
+        productFilter === 'veludo' ||
+        productFilter === 'madeira' ||
+        productFilter === 'plastico' ||
+        productFilter === 'infantil'
           ? combinedAll.filter((r) => r.productId === productFilter)
           : combinedAll;
 
@@ -6199,7 +6221,12 @@ async function startServer() {
     const comment = sanitizeText(req.body?.comment ?? '', 600);
     const photoCheck = sanitizeReviewPhotoDataUrl(req.body?.photoDataUrl);
 
-    if (productId !== 'veludo' && productId !== 'madeira' && productId !== 'plastico') {
+    if (
+      productId !== 'veludo' &&
+      productId !== 'madeira' &&
+      productId !== 'plastico' &&
+      productId !== 'infantil'
+    ) {
       res.status(400).json({ error: 'Selecione o cabide que você recebeu.' });
       return;
     }
@@ -7915,7 +7942,9 @@ async function startServer() {
         `[MELHOR_ENVIO_CALCULATE_UNAVAILABLE] sandbox=${isMelhorEnvioSandbox()} | baseUrl=${getMelhorEnvioBaseUrl()} | missing=${missing.join(',')} | sessionReason=${sessionReason || 'none'} | fromCepPresent=${Boolean(fromCep)}`
       );
       const requestedItems = Array.isArray(req.body?.items) ? req.body.items : [];
-      const includesPlastico = requestedItems.some((it) => it?.productId === 'plastico');
+      const includesPlastico = requestedItems.some((it) =>
+        usesPlasticoShippingRule(it?.productId)
+      );
       const includesOther = requestedItems.some(
         (it) => it?.productId === 'veludo' || it?.productId === 'madeira'
       );
@@ -7988,22 +8017,12 @@ async function startServer() {
       } catch {
         activeFlash = normalizeFlashSaleState(null, Date.now());
       }
-      const resolveLivePrice = (prodId, kId, basePrice) => {
-        if (prodId === 'veludo' && kId === 'veludo-20') {
-          return activeFlash.active
-            ? activeFlash.veludoPrice
-            : activeFlash.veludoNormalPrice;
-        }
-        if (prodId === 'madeira' && kId === 'madeira-12') {
-          return activeFlash.active
-            ? activeFlash.madeiraPrice
-            : activeFlash.madeiraNormalPrice;
-        }
+      const resolveLivePrice = (_prodId, _kId, basePrice) => {
         return basePrice;
       };
       const itemsToQuote = Array.isArray(req.body?.items) && req.body.items.length > 0
         ? req.body.items.slice(0, 20)
-        : [{ productId: 'veludo', kitId: 'veludo-20', qty: 1 }];
+        : [{ productId: 'veludo', kitId: 'veludo-10', qty: 1 }];
       quoteItemsForRule = itemsToQuote;
       const built = buildPackageFromOrderItems(
         itemsToQuote,
