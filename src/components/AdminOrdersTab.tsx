@@ -19,11 +19,18 @@ interface ShippingServiceOption {
 }
 
 interface SavedShippingSelection {
-  serviceId: number;
-  company: string;
-  name: string;
-  price: number | null;
-  deliveryTime: number | null;
+  serviceId?: number;
+  company?: string;
+  name?: string;
+  price?: number | null;
+  realShipping?: number | null;
+  shippingFee?: number | null;
+  absorbedShipping?: number | null;
+  plasticoRealShare?: number | null;
+  isMixed?: boolean;
+  isSp?: boolean;
+  ruleLabel?: string | null;
+  deliveryTime?: number | null;
 }
 
 interface AdminOrderTrackingRow {
@@ -382,6 +389,45 @@ export default function AdminOrdersTab({ authHeaders }: AdminOrdersTabProps) {
                     Atenção: cliente solicitou cancelamento de pedido pago (reembolso manual).
                   </p>
                 )}
+
+                {ord.selectedShipping &&
+                  (ord.selectedShipping.realShipping != null ||
+                    ord.selectedShipping.shippingFee != null ||
+                    ord.selectedShipping.price != null) && (() => {
+                    const realVal = Number(
+                      ord.selectedShipping.realShipping ?? ord.selectedShipping.price ?? 0
+                    );
+                    const paidVal = Number(
+                      ord.selectedShipping.shippingFee ?? realVal
+                    );
+                    const absorbedVal = Number(
+                      ord.selectedShipping.absorbedShipping ??
+                        Math.max(0, realVal - paidVal)
+                    );
+                    return (
+                      <div className="admin-shipping-cost-grid" aria-label="Resumo de custo de frete">
+                        <div className="admin-shipping-cost-item">
+                          <span className="admin-shipping-cost-label">Frete real (Melhor Envio)</span>
+                          <strong className="tabular">{formatBRL(realVal)}</strong>
+                        </div>
+                        <div className="admin-shipping-cost-item">
+                          <span className="admin-shipping-cost-label">Pago pelo cliente</span>
+                          <strong className="tabular">
+                            {paidVal === 0 ? 'Grátis (R$ 0,00)' : formatBRL(paidVal)}
+                          </strong>
+                        </div>
+                        <div className="admin-shipping-cost-item">
+                          <span className="admin-shipping-cost-label">Absorvido pela loja</span>
+                          <strong className="tabular">{formatBRL(absorbedVal)}</strong>
+                        </div>
+                        {ord.selectedShipping.ruleLabel && (
+                          <p className="me-helper admin-shipping-cost-note">
+                            Regra aplicada: {ord.selectedShipping.ruleLabel}
+                          </p>
+                        )}
+                      </div>
+                    );
+                  })()}
 
                 {isPaidOrDelivered && ord.status !== 'cancelled' && (
                   <div className="admin-order-me-box">

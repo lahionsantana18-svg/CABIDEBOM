@@ -24,6 +24,9 @@ interface ShippingQuote {
   name: string;
   company: string;
   price: string | number | null;
+  realPrice?: number | null;
+  chargedPrice?: number | null;
+  ruleLabel?: string | null;
   deliveryTime: number | null;
   error: string | null;
 }
@@ -105,9 +108,7 @@ export default function MelhorEnvioModal({
       if (!resp.ok || !Array.isArray(data?.quotes)) {
         setErrorMsg(
           data?.error ||
-            (isMixedCart
-              ? 'Não foi possível consultar o prazo agora. No carrinho misto com Cabide de Plástico Preto, o frete é fixo em R$ 12,00.'
-              : isPlasticoOnly
+            (hasPlastico
               ? 'Não foi possível calcular o frete agora. Tente novamente em instantes.'
               : 'Não foi possível consultar o prazo agora. O frete grátis continua garantido para seu pedido.')
         );
@@ -115,9 +116,7 @@ export default function MelhorEnvioModal({
       }
       if (data.quotes.length === 0) {
         setErrorMsg(
-          isMixedCart
-            ? 'Nenhuma transportadora retornou opções disponíveis para este CEP no momento. No carrinho misto, o frete é fixo em R$ 12,00.'
-            : isPlasticoOnly
+          hasPlastico
             ? 'Nenhuma transportadora retornou opções disponíveis para este CEP no momento.'
             : 'Nenhuma transportadora retornou opções disponíveis para este CEP no momento. O frete grátis continua garantido.'
         );
@@ -140,7 +139,6 @@ export default function MelhorEnvioModal({
     (i) => i.productId === 'veludo' || i.productId === 'madeira'
   );
   const isMixedCart = hasPlastico && hasOther;
-  const isPlasticoOnly = hasPlastico && !hasOther;
   const readyForQuote = Boolean(status?.available);
 
   return (
@@ -159,9 +157,9 @@ export default function MelhorEnvioModal({
             </h2>
             <p className="me-subtitle">
               {isMixedCart
-                ? 'Informe o seu CEP de destino. Para carrinho misto com Cabide de Plástico Preto, o frete é fixo em R$ 12,00.'
-                : isPlasticoOnly
-                ? 'Informe o seu CEP de destino para calcular o frete real do Cabide de Plástico Preto pelo Melhor Envio.'
+                ? 'Informe o seu CEP de destino. O frete é calculado pelo Melhor Envio com o peso total e o desconto vale na parte do Cabide de Plástico Preto (veludo e madeira seguem grátis).'
+                : hasPlastico
+                ? 'Informe o seu CEP de destino. Kits a partir de 20 unidades: frete grátis em SP e 40% de desconto fora de SP (Kit 100 fora de SP: R$ 9,90 fixo).'
                 : 'Informe apenas o seu CEP de destino. O frete grátis já está aplicado automaticamente para veludo e madeira na CABIDE BOM.'}
             </p>
           </div>
@@ -187,9 +185,7 @@ export default function MelhorEnvioModal({
             <div className="me-status-row">
               <div>
                 <strong>
-                  {isMixedCart
-                    ? 'Frete fixo (carrinho misto)'
-                    : isPlasticoOnly
+                  {hasPlastico
                     ? 'Frete calculado pelo Melhor Envio'
                     : 'Frete grátis para todo o Brasil'}
                 </strong>
@@ -200,7 +196,7 @@ export default function MelhorEnvioModal({
                 </p>
               </div>
               <span className="status-tag is-ok">
-                {isMixedCart ? 'R$ 12,00' : isPlasticoOnly ? 'Por CEP' : 'R$ 0,00'}
+                {hasPlastico ? 'Por CEP' : 'R$ 0,00'}
               </span>
             </div>
           </div>
@@ -208,9 +204,7 @@ export default function MelhorEnvioModal({
           {!loadingStatus && status && !readyForQuote && (
             <div className="me-status-card" role="status">
               <p className="me-helper">
-                {isMixedCart
-                  ? 'A consulta automática de prazos está temporariamente indisponível. Não exibimos valores simulados — no carrinho misto, o frete é fixo em R$ 12,00.'
-                  : isPlasticoOnly
+                {hasPlastico
                   ? 'A cotação automática do Melhor Envio está temporariamente indisponível. Não exibimos valores simulados.'
                   : 'A consulta automática de prazos por transportadora está temporariamente indisponível. Não exibimos valores simulados — seu pedido segue normalmente com frete grátis (R$ 0,00).'}
               </p>
@@ -252,6 +246,13 @@ export default function MelhorEnvioModal({
               <div className="me-quotes-list">
                 {quotes.map((q) => {
                   const unavailable = Boolean(q.error) || q.price === null;
+                  const real = Number(q.realPrice ?? q.price);
+                  const charged =
+                    q.chargedPrice !== null && q.chargedPrice !== undefined
+                      ? Number(q.chargedPrice)
+                      : real;
+                  const discounted =
+                    hasPlastico && !unavailable && charged < real - 0.004;
                   return (
                     <div key={`${q.id}-${q.name}`} className="me-quote-item">
                       <div className="me-quote-info">
@@ -261,19 +262,32 @@ export default function MelhorEnvioModal({
                         <span className="me-helper">
                           {unavailable
                             ? q.error || 'Indisponível para este CEP'
-                            : `Prazo estimado: ${q.deliveryTime ?? '—'} dia(s) úteis`}
+                            : `Prazo estimado: ${q.deliveryTime ?? '—'} dia(s) úteis${
+                                hasPlastico && q.ruleLabel ? ` · ${q.ruleLabel}` : ''
+                              }`}
                         </span>
                       </div>
-                      <span className="me-quote-price tabular">
-                        {unavailable ? 'Indisp.' : formatBRL(q.price)}
+                      <span className="bag-quote-price-col tabular">
+                        {unavailable ? (
+                          <span className="me-quote-price">Indisp.</span>
+                        ) : hasPlastico && charged === 0 ? (
+                          <span className="me-quote-price bag-quote-free">Frete grátis</span>
+                        ) : (
+                          <span className="me-quote-price">
+                            {formatBRL(hasPlastico ? charged : 0)}
+                          </span>
+                        )}
+                        {discounted && (
+                          <span className="bag-quote-old-price">
+                            era {formatBRL(real)}
+                          </span>
+                        )}
                       </span>
                     </div>
                   );
                 })}
                 <p className="me-helper">
-                  {isMixedCart
-                    ? 'Os valores exibidos são de referência das transportadoras. No carrinho misto com Cabide de Plástico Preto, você paga frete fixo de R$ 12,00.'
-                    : isPlasticoOnly
+                  {hasPlastico
                     ? 'Escolha a transportadora desejada diretamente no carrinho ao finalizar seu pedido.'
                     : 'Os valores exibidos são de referência das transportadoras. No fechamento do pedido você paga R$ 0,00 de frete.'}
                 </p>

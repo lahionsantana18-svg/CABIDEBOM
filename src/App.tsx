@@ -247,7 +247,7 @@ const PRODUCTS: ProductDef[] = [
       { label: 'Acabamento', value: 'Plástico preto fosco com gancho curvo' },
       { label: 'Indicado para', value: 'Roupas leves, como camisas e camisetas' },
       { label: 'Recursos', value: 'Barra inferior reta e encaixes laterais para alças' },
-      { label: 'Frete', value: 'Calculado pelo Melhor Envio (R$ 12,00 no carrinho misto)' },
+      { label: 'Frete', value: 'Grátis em SP (a partir do kit 20) · 40% off fora de SP · Kit 100 fora de SP: R$ 9,90' },
     ],
     previewNote: 'Plástico preto fosco com gancho curvo e barra reta',
   },
@@ -2378,6 +2378,11 @@ export default function App() {
                     );
                   })}
                 </div>
+                {selectedProduct.id === 'plastico' && (
+                  <p className="kit-shipping-notice">
+                    Kits a partir de 20 unidades: frete grátis em SP e 40% de desconto no frete para os outros estados
+                  </p>
+                )}
               </div>
 
               <div className="config-group">

@@ -144,8 +144,11 @@ Informações oficiais da CABIDE BOM (use exatamente estes dados para dúvidas s
 
 4. Frete e entrega:
    - Cabide de Veludo Preto e Cabide de Madeira Natural têm frete grátis para todo o Brasil.
-   - Pedidos apenas com Cabide de Plástico Preto têm o frete calculado pelo Melhor Envio no carrinho.
-   - Carrinho misto (Plástico Preto junto com Veludo ou Madeira) tem frete fixo de R$ 12,00.
+   - Regras de frete do Cabide de Plástico Preto:
+     • Kit 10 unidades: frete inteiro em qualquer estado.
+     • Kits de 20, 30 e 50 unidades: frete grátis no estado de São Paulo (SP) e 40% de desconto no frete (cliente paga 60%) nos demais estados.
+     • Kit 100 unidades: frete grátis em SP e frete fixo de R$ 9,90 nos demais estados.
+     • Carrinho misto (com Veludo ou Madeira): o frete do pacote inteiro é calculado pelo Melhor Envio e a regra acima vale somente sobre a parte proporcional ao peso do Cabide de Plástico Preto (Veludo e Madeira continuam com frete grátis).
    - Envio após confirmação do pagamento.
    - Após confirmar o recebimento da encomenda em "Meus pedidos", o cliente pode avaliar o produto comprado.
 
@@ -1670,7 +1673,182 @@ const PRODUCT_NAMES = {
   plastico: 'Cabide de Plástico Preto',
 };
 
-const MIXED_PLASTICO_SHIPPING_FEE = 12.0;
+function roundMoneyCents(value) {
+  const num = Number(value);
+  if (!Number.isFinite(num)) return 0;
+  return Math.round((num + Number.EPSILON) * 100) / 100;
+}
+
+// Faixa oficial dos Correios para TODO o estado de São Paulo: 01000-000 a 19999-999
+function isSaoPauloCep(rawCep) {
+  const digits = normalizeCep(rawCep);
+  return digits.length === 8 && (digits[0] === '0' || digits[0] === '1');
+}
+
+function getEstadoFromCepPrefix(rawCep) {
+  const digits = normalizeCep(rawCep);
+  if (digits.length !== 8) return null;
+  if (digits[0] === '0' || digits[0] === '1') return 'SP';
+  return 'OUTRO';
+}
+
+function resolveIsSaoPauloDestination(postalCode, stateAbbr) {
+  const uf = String(stateAbbr || '').trim().toUpperCase();
+  const cepIsSp = isSaoPauloCep(postalCode);
+  // Se o CEP não for de SP, nunca conceder frete grátis de SP mesmo que o cliente troque a UF manualmente
+  if (!cepIsSp) return false;
+  // Se a UF informada no endereço divergir de SP, prevalece o estado não-SP por segurança
+  if (/^[A-Z]{2}$/.test(uf) && uf !== 'SP') return false;
+  return true;
+}
+
+function getPlasticoCartSummary(items, packagesMap = DEFAULT_SHIPPING_PACKAGES) {
+  let hasPlastico = false;
+  let hasOtherProducts = false;
+  let maxPlasticoUnits = 0;
+  let plasticoWeight = 0;
+  let otherWeight = 0;
+
+  const list = Array.isArray(items) ? items : [];
+  for (const it of list) {
+    const productId = it?.productId;
+    const kitId = sanitizeText(it?.kitId, 40);
+    const qtyRaw = Number(it?.qty);
+    const qty = Number.isInteger(qtyRaw) && qtyRaw > 0 ? Math.min(qtyRaw, 50) : 1;
+    const kit = OFFICIAL_KIT_CATALOG[productId]?.[kitId];
+    const spec = packagesMap?.[kitId] || DEFAULT_SHIPPING_PACKAGES[kitId];
+    const weight = Number(spec?.weight);
+    const itemWeight = Number.isFinite(weight) && weight > 0 ? weight * qty : 0;
+
+    if (productId === 'plastico') {
+      hasPlastico = true;
+      if (kit?.units && kit.units > maxPlasticoUnits) {
+        maxPlasticoUnits = kit.units;
+      }
+      plasticoWeight += itemWeight;
+    } else if (productId === 'veludo' || productId === 'madeira') {
+      hasOtherProducts = true;
+      otherWeight += itemWeight;
+    }
+  }
+
+  const totalWeight = plasticoWeight + otherWeight;
+  const isMixed = hasPlastico && hasOtherProducts;
+  const plasticoShareRatio = !hasPlastico
+    ? 0
+    : !hasOtherProducts
+    ? 1
+    : totalWeight > 0
+    ? plasticoWeight / totalWeight
+    : 0;
+
+  return {
+    hasPlastico,
+    hasOtherProducts,
+    isMixed,
+    maxPlasticoUnits,
+    plasticoWeight: Number(plasticoWeight.toFixed(3)),
+    otherWeight: Number(otherWeight.toFixed(3)),
+    totalWeight: Number(totalWeight.toFixed(3)),
+    plasticoShareRatio,
+  };
+}
+
+function calculatePlasticoShippingBreakdown({
+  realShipping,
+  items,
+  packagesMap = DEFAULT_SHIPPING_PACKAGES,
+  postalCode,
+  stateAbbr = '',
+}) {
+  const realPrice = roundMoneyCents(Math.max(0, Number(realShipping) || 0));
+  const summary = getPlasticoCartSummary(items, packagesMap);
+  const isSp = resolveIsSaoPauloDestination(postalCode, stateAbbr);
+
+  if (!summary.hasPlastico) {
+    return {
+      ...summary,
+      isSp,
+      realShipping: realPrice,
+      plasticoRealShare: 0,
+      chargedPrice: 0,
+      absorbedPrice: realPrice,
+      hasDiscount: realPrice > 0,
+      discountPct: realPrice > 0 ? 100 : 0,
+      ruleCode: 'other_free',
+      ruleLabel: 'Frete grátis para todo o Brasil',
+    };
+  }
+
+  const plasticoRealShare = summary.isMixed
+    ? roundMoneyCents(realPrice * summary.plasticoShareRatio)
+    : realPrice;
+
+  let chargedPrice = plasticoRealShare;
+  let ruleCode = summary.isMixed ? 'mixed_full' : 'full';
+  let ruleLabel = summary.isMixed
+    ? 'Frete proporcional ao Cabide de Plástico Preto'
+    : '';
+  let discountPct = 0;
+
+  if (summary.maxPlasticoUnits <= 10) {
+    chargedPrice = plasticoRealShare;
+    ruleCode = summary.isMixed ? 'mixed_full' : 'full';
+    ruleLabel = summary.isMixed
+      ? 'Frete proporcional ao Cabide de Plástico Preto (veludo/madeira grátis)'
+      : 'Frete integral (kit de 10 unidades)';
+    discountPct = 0;
+  } else if (summary.maxPlasticoUnits >= 20 && summary.maxPlasticoUnits < 100) {
+    if (isSp) {
+      chargedPrice = 0;
+      ruleCode = 'sp_free';
+      ruleLabel = 'Frete grátis para São Paulo';
+      discountPct = 100;
+    } else {
+      chargedPrice = roundMoneyCents(plasticoRealShare * 0.6);
+      ruleCode = 'discount_40';
+      ruleLabel = summary.isMixed
+        ? 'Frete com 40% de desconto na parte do plástico'
+        : 'Frete com 40% de desconto';
+      discountPct = 40;
+    }
+  } else if (summary.maxPlasticoUnits >= 100) {
+    if (isSp) {
+      chargedPrice = 0;
+      ruleCode = 'sp_free';
+      ruleLabel = 'Frete grátis para São Paulo';
+      discountPct = 100;
+    } else {
+      chargedPrice = 9.9;
+      ruleCode = 'fixed_990';
+      ruleLabel = summary.isMixed
+        ? 'Frete fixo de R$ 9,90 na parte do plástico (fora de SP)'
+        : 'Frete fixo de R$ 9,90 para fora de SP';
+      discountPct =
+        plasticoRealShare > 9.9
+          ? Math.round((1 - 9.9 / plasticoRealShare) * 100)
+          : 0;
+    }
+  }
+
+  chargedPrice = roundMoneyCents(chargedPrice);
+  const absorbedPrice = roundMoneyCents(Math.max(0, realPrice - chargedPrice));
+  const hasDiscount = chargedPrice < realPrice - 0.004;
+
+  return {
+    ...summary,
+    plasticoShareRatio: Number(summary.plasticoShareRatio.toFixed(4)),
+    isSp,
+    realShipping: realPrice,
+    plasticoRealShare,
+    chargedPrice,
+    absorbedPrice,
+    hasDiscount,
+    discountPct,
+    ruleCode,
+    ruleLabel,
+  };
+}
 
 // Authoritative product & kit pricing catalog (prevents client-side price tampering)
 const OFFICIAL_KIT_CATALOG = {
@@ -3497,10 +3675,7 @@ async function startServer() {
     );
     let shippingFee = 0;
     let shippingFeeLabel = '';
-    if (hasPlastico && hasOtherProducts) {
-      shippingFee = MIXED_PLASTICO_SHIPPING_FEE;
-      shippingFeeLabel = 'Frete fixo (carrinho misto)';
-    }
+    let shippingBreakdown = null;
     let computedTotal = Number((itemsSubtotal + shippingFee).toFixed(2));
 
     try {
@@ -3549,7 +3724,7 @@ async function startServer() {
       }
 
       const selectedShipping = sanitizeShippingServiceSelection(req.body?.shippingService);
-      if (hasPlastico && !hasOtherProducts && !selectedShipping) {
+      if (hasPlastico && !selectedShipping) {
         res.status(400).json({
           error:
             'Calcule e selecione uma opção de frete pelo Melhor Envio antes de finalizar o pedido com o Cabide de Plástico Preto.',
@@ -3596,8 +3771,9 @@ async function startServer() {
 
       let validatedShippingSelection = selectedShipping;
 
-      // Pedidos somente com Cabide de Plástico Preto exigem frete real validado pelo Melhor Envio
-      if (hasPlastico && !hasOtherProducts) {
+      // Todo pedido com Cabide de Plástico Preto (avulso ou misto) exige frete real validado pelo Melhor Envio
+      // e aplica a regra oficial por kit e estado diretamente no servidor (usando o CEP de entrega).
+      if (hasPlastico) {
         const meCreds = getMelhorEnvioCredentials();
         const meConfigured = meCreds.clientIdPresent && meCreds.clientSecretPresent;
         const { session: meSession } = await resolveActiveMelhorEnvioSessionWithReason(req);
@@ -3653,8 +3829,19 @@ async function startServer() {
           });
           return;
         }
-        const matched = meQuotes.find(
-          (q) => Number(q?.id) === selectedShipping.serviceId && !q?.error
+        const validMeQuotes = meQuotes.filter((q) => {
+          const p = Number(q?.custom_price ?? q?.price);
+          return !q?.error && Number.isFinite(p) && p > 0;
+        });
+        if (validMeQuotes.length === 0) {
+          res.status(400).json({
+            error:
+              'Nenhuma transportadora devolveu opções de frete para este CEP. Confira o CEP informado e tente novamente.',
+          });
+          return;
+        }
+        const matched = validMeQuotes.find(
+          (q) => Number(q?.id) === selectedShipping.serviceId
         );
         const matchedPrice = Number(matched?.custom_price ?? matched?.price);
         if (!matched || !Number.isFinite(matchedPrice) || matchedPrice <= 0) {
@@ -3664,15 +3851,39 @@ async function startServer() {
           });
           return;
         }
-        shippingFee = Number(matchedPrice.toFixed(2));
+
+        shippingBreakdown = calculatePlasticoShippingBreakdown({
+          realShipping: matchedPrice,
+          items,
+          packagesMap: shippingPackagesMap,
+          postalCode: zipDigits,
+          stateAbbr: recipientSnapshot?.stateAbbr || '',
+        });
+        shippingFee = shippingBreakdown.chargedPrice;
+
         const matchedCompany = sanitizeText(matched?.company?.name, 60);
         const matchedName = sanitizeText(matched?.name, 60);
-        shippingFeeLabel = `${matchedCompany} ${matchedName}`.trim() || 'Frete Melhor Envio';
+        const carrierName = `${matchedCompany} ${matchedName}`.trim() || 'Frete Melhor Envio';
+        shippingFeeLabel = shippingBreakdown.ruleLabel
+          ? `${carrierName} (${shippingBreakdown.ruleLabel})`
+          : carrierName;
         validatedShippingSelection = {
           serviceId: Number(matched.id),
           company: matchedCompany,
           name: matchedName,
-          price: shippingFee,
+          price: shippingBreakdown.realShipping,
+          realShipping: shippingBreakdown.realShipping,
+          shippingFee: shippingBreakdown.chargedPrice,
+          absorbedShipping: shippingBreakdown.absorbedPrice,
+          plasticoRealShare: shippingBreakdown.plasticoRealShare,
+          plasticoShareRatio: shippingBreakdown.plasticoShareRatio,
+          maxPlasticoUnits: shippingBreakdown.maxPlasticoUnits,
+          isMixed: shippingBreakdown.isMixed,
+          isSp: shippingBreakdown.isSp,
+          hasDiscount: shippingBreakdown.hasDiscount,
+          ruleCode: shippingBreakdown.ruleCode,
+          ruleLabel: shippingBreakdown.ruleLabel,
+          shippingFeeLabel,
           deliveryTime:
             Number(matched?.custom_delivery_time ?? matched?.delivery_time) ||
             selectedShipping.deliveryTime ||
@@ -3697,12 +3908,13 @@ async function startServer() {
         await db.saveOrderShippingDetails(code, recipientSnapshot);
       }
 
-      if (validatedShippingSelection || shippingFee > 0) {
+      if (validatedShippingSelection || shippingFee > 0 || shippingBreakdown) {
         try {
           const selections = await loadJsonObjectSetting(ORDER_SHIPPING_SELECTIONS_KEY);
           selections[code] = {
             ...(validatedShippingSelection || {}),
-            ...(shippingFee > 0 ? { shippingFee, shippingFeeLabel } : {}),
+            shippingFee,
+            shippingFeeLabel,
             savedAt: new Date().toISOString(),
           };
           await db.setStoreSetting(ORDER_SHIPPING_SELECTIONS_KEY, selections);
@@ -3713,7 +3925,17 @@ async function startServer() {
 
       const orderSummary = {
         ...(await buildOrderSummaryAsync(created)),
-        ...(shippingFee > 0 ? { shippingFee, shippingFeeLabel } : {}),
+        shippingFee,
+        shippingFeeLabel,
+        ...(shippingBreakdown
+          ? {
+              realShipping: shippingBreakdown.realShipping,
+              absorbedShipping: shippingBreakdown.absorbedPrice,
+              shippingRuleLabel: shippingBreakdown.ruleLabel,
+              shippingHasDiscount: shippingBreakdown.hasDiscount,
+              shippingIsSp: shippingBreakdown.isSp,
+            }
+          : {}),
       };
 
       try {
@@ -5287,6 +5509,24 @@ async function startServer() {
       const shippingAmount =
         itemsSubtotal > 0 && total > itemsSubtotal + 0.009
           ? Number((total - itemsSubtotal).toFixed(2))
+          : 0;
+      let orderShippingSelection = null;
+      try {
+        const allSelections = await loadJsonObjectSetting(ORDER_SHIPPING_SELECTIONS_KEY);
+        orderShippingSelection = allSelections[order.code] || null;
+      } catch {
+        orderShippingSelection = null;
+      }
+      const originalShippingAmount =
+        orderShippingSelection &&
+        Number.isFinite(Number(orderShippingSelection.realShipping)) &&
+        Number(orderShippingSelection.realShipping) > shippingAmount + 0.004
+          ? Number(Number(orderShippingSelection.realShipping).toFixed(2))
+          : null;
+      const shippingRuleLabel =
+        typeof orderShippingSelection?.ruleLabel === 'string' &&
+        orderShippingSelection.ruleLabel.trim()
+          ? orderShippingSelection.ruleLabel.trim()
           : null;
 
       const isShippedOrLater =
@@ -5330,6 +5570,8 @@ async function startServer() {
           items: safeItems,
           itemsSubtotal,
           shippingAmount,
+          originalShippingAmount,
+          shippingRuleLabel,
           total,
           canCancel,
           cancellationStatus: cancellation?.status || null,
@@ -7640,12 +7882,9 @@ async function startServer() {
         });
       } else {
         res.status(503).json({
-          error:
-            includesPlastico && includesOther
-              ? 'A consulta automática de prazo está indisponível no momento. Para carrinho misto com Cabide de Plástico Preto, o frete é fixo em R$ 12,00.'
-              : includesPlastico
-              ? 'A cotação automática do Melhor Envio está indisponível no momento. Tente novamente em instantes.'
-              : 'A consulta automática de prazo por transportadora está indisponível no momento. O frete grátis (R$ 0,00) continua garantido para seu pedido.',
+          error: includesPlastico
+            ? 'A cotação automática do Melhor Envio está indisponível no momento. Tente novamente em instantes.'
+            : 'A consulta automática de prazo por transportadora está indisponível no momento. O frete grátis (R$ 0,00) continua garantido para seu pedido.',
         });
       }
       return;
@@ -7658,6 +7897,8 @@ async function startServer() {
     }
 
     let pkg;
+    let quoteItemsForRule = null;
+    let packagesMapForRule = DEFAULT_SHIPPING_PACKAGES;
     if (isAdminCaller && req.body?.width !== undefined && req.body?.weight !== undefined) {
       pkg = {
         width: Number(req.body.width),
@@ -7669,6 +7910,7 @@ async function startServer() {
       };
     } else {
       const shippingPackagesMap = await getNormalizedShippingPackagesMap();
+      packagesMapForRule = shippingPackagesMap;
       let activeFlash = null;
       try {
         const savedFlash = await db.getStoreSetting(FLASH_SALE_CONFIG_KEY);
@@ -7692,6 +7934,7 @@ async function startServer() {
       const itemsToQuote = Array.isArray(req.body?.items) && req.body.items.length > 0
         ? req.body.items.slice(0, 20)
         : [{ productId: 'veludo', kitId: 'veludo-20', qty: 1 }];
+      quoteItemsForRule = itemsToQuote;
       const built = buildPackageFromOrderItems(
         itemsToQuote,
         shippingPackagesMap,
@@ -7771,14 +8014,45 @@ async function startServer() {
         return;
       }
 
-      const quotes = rawQuotes.map((q) => ({
-        id: Number(q?.id),
-        name: sanitizeText(q?.name, 60),
-        company: sanitizeText(q?.company?.name, 60),
-        price: q?.custom_price ?? q?.price ?? null,
-        deliveryTime: Number(q?.custom_delivery_time ?? q?.delivery_time) || null,
-        error: typeof q?.error === 'string' ? sanitizeText(q.error, 140) : null,
-      }));
+      const destinationStateAbbr = sanitizeText(req.body?.stateAbbr, 2).toUpperCase();
+      const destinationIsSp = resolveIsSaoPauloDestination(toCep, destinationStateAbbr);
+
+      const quotes = rawQuotes.map((q) => {
+        const rawPrice = q?.custom_price ?? q?.price ?? null;
+        const priceNum = Number(rawPrice);
+        const hasValidPrice =
+          !q?.error && rawPrice !== null && Number.isFinite(priceNum) && priceNum > 0;
+        const breakdown =
+          hasValidPrice && quoteItemsForRule
+            ? calculatePlasticoShippingBreakdown({
+                realShipping: priceNum,
+                items: quoteItemsForRule,
+                packagesMap: packagesMapForRule,
+                postalCode: toCep,
+                stateAbbr: destinationStateAbbr,
+              })
+            : null;
+        return {
+          id: Number(q?.id),
+          name: sanitizeText(q?.name, 60),
+          company: sanitizeText(q?.company?.name, 60),
+          price: rawPrice,
+          realPrice: hasValidPrice ? roundMoneyCents(priceNum) : null,
+          chargedPrice: breakdown ? breakdown.chargedPrice : null,
+          absorbedPrice: breakdown ? breakdown.absorbedPrice : null,
+          hasDiscount: breakdown ? breakdown.hasDiscount : false,
+          discountPct: breakdown ? breakdown.discountPct : 0,
+          ruleCode: breakdown ? breakdown.ruleCode : null,
+          ruleLabel: breakdown ? breakdown.ruleLabel : null,
+          plasticoRealShare: breakdown ? breakdown.plasticoRealShare : null,
+          plasticoShareRatio: breakdown ? breakdown.plasticoShareRatio : null,
+          maxPlasticoUnits: breakdown ? breakdown.maxPlasticoUnits : 0,
+          isMixed: breakdown ? breakdown.isMixed : false,
+          isSp: breakdown ? breakdown.isSp : destinationIsSp,
+          deliveryTime: Number(q?.custom_delivery_time ?? q?.delivery_time) || null,
+          error: typeof q?.error === 'string' ? sanitizeText(q.error, 140) : null,
+        };
+      });
 
       const packageSummary = {
         width,
@@ -7788,11 +8062,16 @@ async function startServer() {
         insuranceValue: Number(insuranceValue.toFixed(2)),
         quantity,
       };
+      const destination = {
+        cep: toCep,
+        cepGroup: getEstadoFromCepPrefix(toCep),
+        isSp: destinationIsSp,
+      };
 
       if (isAdminCaller) {
-        res.json({ sandbox: session.sandbox, quotes, package: packageSummary });
+        res.json({ sandbox: session.sandbox, quotes, package: packageSummary, destination });
       } else {
-        res.json({ quotes, package: packageSummary });
+        res.json({ quotes, package: packageSummary, destination });
       }
     } catch (err) {
       console.error('Melhor Envio calculate error:', err?.message || 'failed');

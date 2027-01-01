@@ -30,9 +30,26 @@ interface ShippingQuote {
   name: string;
   company: string;
   price: string | number | null;
+  realPrice?: number | null;
+  chargedPrice?: number | null;
+  absorbedPrice?: number | null;
+  hasDiscount?: boolean;
+  discountPct?: number;
+  ruleCode?: string | null;
+  ruleLabel?: string | null;
+  plasticoRealShare?: number | null;
+  plasticoShareRatio?: number | null;
+  maxPlasticoUnits?: number;
+  isMixed?: boolean;
+  isSp?: boolean;
   deliveryTime: number | null;
   error: string | null;
 }
+
+const isCepSaoPaulo = (raw: string): boolean => {
+  const digits = raw.replace(/\D/g, '');
+  return digits.length === 8 && (digits[0] === '0' || digits[0] === '1');
+};
 
 interface BagDrawerProps {
   open: boolean;
@@ -132,6 +149,8 @@ export default function BagDrawer({
     weight: number;
     insuranceValue: number;
   } | null>(null);
+  const [quotedCep, setQuotedCep] = useState('');
+  const [quotedIsSp, setQuotedIsSp] = useState<boolean | null>(null);
   const [shippingMsg, setShippingMsg] = useState('');
   const [shippingError, setShippingError] = useState('');
 
@@ -183,23 +202,51 @@ export default function BagDrawer({
     [items]
   );
   const isMixedCart = hasPlastico && hasOtherProducts;
-  const isPlasticoOnly = hasPlastico && !hasOtherProducts;
+  const maxPlasticoUnits = useMemo(
+    () =>
+      items.reduce(
+        (max, it) => (it.productId === 'plastico' && it.units > max ? it.units : max),
+        0
+      ),
+    [items]
+  );
   const selectedQuote = useMemo(
     () => quotes.find((q) => q.id === selectedQuoteId) || null,
     [quotes, selectedQuoteId]
   );
+  const selectedRealPrice = useMemo(() => {
+    if (!selectedQuote) return null;
+    const num = Number(selectedQuote.realPrice ?? selectedQuote.price);
+    return Number.isFinite(num) && num > 0 ? Number(num.toFixed(2)) : null;
+  }, [selectedQuote]);
   const shippingFee = useMemo(() => {
     if (!hasPlastico) return 0;
-    if (isMixedCart) return 12;
-    const priceNum = Number(selectedQuote?.price);
-    return selectedQuote && Number.isFinite(priceNum) && priceNum > 0
+    if (!selectedQuote) return null;
+    if (
+      selectedQuote.chargedPrice !== null &&
+      selectedQuote.chargedPrice !== undefined &&
+      Number.isFinite(Number(selectedQuote.chargedPrice))
+    ) {
+      return Number(Number(selectedQuote.chargedPrice).toFixed(2));
+    }
+    const priceNum = Number(selectedQuote.price);
+    return Number.isFinite(priceNum) && priceNum > 0
       ? Number(priceNum.toFixed(2))
       : null;
-  }, [hasPlastico, isMixedCart, selectedQuote]);
+  }, [hasPlastico, selectedQuote]);
   const orderTotal = useMemo(
     () => Number((subtotal + (shippingFee ?? 0)).toFixed(2)),
     [subtotal, shippingFee]
   );
+  const hasShippingDiscount = Boolean(
+    hasPlastico &&
+      selectedQuote &&
+      selectedRealPrice !== null &&
+      shippingFee !== null &&
+      shippingFee < selectedRealPrice - 0.004
+  );
+  const selectedRuleLabel =
+    hasPlastico && selectedQuote?.ruleLabel ? selectedQuote.ruleLabel : '';
 
   const itemsSignature = useMemo(
     () => items.map((it) => `${it.productId}:${it.kitId}:${it.qty}`).join('|'),
@@ -222,8 +269,35 @@ export default function BagDrawer({
     setQuotes([]);
     setSelectedQuoteId(null);
     setQuotedPackage(null);
+    setQuotedCep('');
+    setQuotedIsSp(null);
     setShippingMsg('');
   }, [itemsSignature]);
+
+  // If checkout delivery CEP or state changes between SP and another state, invalidate old quote
+  const currentCepDigits = cep.replace(/\D/g, '');
+  const currentDestIsSp =
+    currentCepDigits.length === 8
+      ? isCepSaoPaulo(currentCepDigits) && (step !== 'checkout' || stateAbbr === 'SP')
+      : null;
+  const quoteStateMismatch = Boolean(
+    hasPlastico &&
+      selectedQuote &&
+      quotedIsSp !== null &&
+      currentDestIsSp !== null &&
+      quotedIsSp !== currentDestIsSp
+  );
+  useEffect(() => {
+    if (!quoteStateMismatch) return;
+    setQuotes([]);
+    setSelectedQuoteId(null);
+    setQuotedPackage(null);
+    setQuotedCep('');
+    setQuotedIsSp(null);
+    setShippingMsg(
+      'O estado do endereço de entrega mudou. Clique em "Calcular frete" para atualizar o valor antes de finalizar.'
+    );
+  }, [quoteStateMismatch]);
 
   // Prefill from logged-in customer account when opening
   useEffect(() => {
@@ -325,18 +399,22 @@ export default function BagDrawer({
 
   if (!open) return null;
 
-  const handleCalculateShipping = async (rawCep?: string) => {
+  const handleCalculateShipping = async (rawCep?: string, rawUf?: string) => {
     const digits = (rawCep ?? cep).replace(/\D/g, '');
     if (digits.length !== 8) {
       setShippingError('Informe um CEP válido com 8 dígitos.');
       return;
     }
+    const ufToSend =
+      rawUf !== undefined ? rawUf : step === 'checkout' ? stateAbbr : '';
     setCalculatingShip(true);
     setShippingError('');
     setShippingMsg('');
     setQuotes([]);
     setSelectedQuoteId(null);
     setQuotedPackage(null);
+    setQuotedCep('');
+    setQuotedIsSp(null);
     try {
       const res = await fetch('/api/melhorenvio/calculate', {
         method: 'POST',
@@ -344,6 +422,7 @@ export default function BagDrawer({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           toPostalCode: digits,
+          ...(ufToSend ? { stateAbbr: ufToSend } : {}),
           items: items.map((it) => ({
             productId: it.productId,
             kitId: it.kitId,
@@ -357,7 +436,7 @@ export default function BagDrawer({
       if (!res.ok || !Array.isArray(data?.quotes)) {
         setShippingError(
           data?.error ||
-            'A cotação automática do Melhor Envio está indisponível no momento.'
+            'A cotação automática do Melhor Envio está indisponível no momento. Tente novamente em instantes.'
         );
         return;
       }
@@ -370,15 +449,23 @@ export default function BagDrawer({
           insuranceValue: Number(data.package.insuranceValue),
         });
       }
-      const list = (data.quotes as ShippingQuote[]).filter((q) => !q.error);
+      const list = (data.quotes as ShippingQuote[]).filter(
+        (q) => !q.error && Number(q.realPrice ?? q.price) > 0
+      );
       if (list.length === 0) {
         setShippingMsg(
-          'Nenhuma transportadora retornou opção para este CEP no momento.'
+          'Nenhuma transportadora retornou opções de frete para este CEP no momento. Confira o CEP ou tente novamente.'
         );
         return;
       }
       setQuotes(list);
       setSelectedQuoteId(list[0].id);
+      setQuotedCep(digits);
+      setQuotedIsSp(
+        typeof data?.destination?.isSp === 'boolean'
+          ? data.destination.isSp
+          : isCepSaoPaulo(digits) && (!ufToSend || ufToSend === 'SP')
+      );
     } catch {
       setShippingError('Erro de conexão ao calcular o frete.');
     } finally {
@@ -412,9 +499,19 @@ export default function BagDrawer({
 
     const orderCode = generateOrderCode();
     const cityLabel = `${cleanCity} - ${stateAbbr}`;
-    if (isPlasticoOnly && !selectedQuote) {
+    if (hasPlastico && (!selectedQuote || !quotedCep)) {
       setSubmitError(
-        'Volte ao carrinho e calcule o frete pelo Melhor Envio para finalizar pedidos com o Cabide de Plástico Preto.'
+        'Calcule e selecione o frete pelo Melhor Envio para o CEP de entrega antes de finalizar seu pedido.'
+      );
+      return;
+    }
+    if (
+      hasPlastico &&
+      quotedIsSp !== null &&
+      (isCepSaoPaulo(cleanCep) && stateAbbr === 'SP') !== quotedIsSp
+    ) {
+      setSubmitError(
+        'O estado do endereço de entrega mudou. Clique em "Calcular frete" para atualizar o valor antes de confirmar.'
       );
       return;
     }
@@ -535,6 +632,35 @@ export default function BagDrawer({
         setPixQrUrl('');
       }
 
+      const serverShippingFee =
+        typeof data.order.shippingFee === 'number'
+          ? data.order.shippingFee
+          : shippingFee ?? 0;
+      const serverRealShipping =
+        typeof data.order.realShipping === 'number'
+          ? data.order.realShipping
+          : selectedRealPrice;
+      const serverRuleLabel =
+        typeof data.order.shippingRuleLabel === 'string' &&
+        data.order.shippingRuleLabel.trim()
+          ? data.order.shippingRuleLabel.trim()
+          : selectedRuleLabel;
+      const confirmedShippingText = selectedQuote
+        ? `${selectedQuote.company} ${selectedQuote.name}${
+            selectedQuote.deliveryTime
+              ? ` (${selectedQuote.deliveryTime} dias úteis)`
+              : ''
+          } — ${
+            serverShippingFee === 0
+              ? serverRealShipping && serverRealShipping > 0
+                ? `Frete grátis (era ${formatBRL(serverRealShipping)})`
+                : 'Frete grátis'
+              : serverRealShipping && serverRealShipping > serverShippingFee + 0.004
+              ? `${formatBRL(serverShippingFee)} (era ${formatBRL(serverRealShipping)})`
+              : formatBRL(serverShippingFee)
+          }${serverRuleLabel ? ` · ${serverRuleLabel}` : ''}`
+        : null;
+
       setConfirmedOrder({
         code: createdCode,
         total: createdTotal,
@@ -545,13 +671,7 @@ export default function BagDrawer({
           label: it.label,
           price: it.unitPrice,
         })),
-        shippingLabel: isMixedCart
-          ? 'Frete fixo (carrinho misto) — R$ 12,00'
-          : selectedQuote
-          ? `${selectedQuote.company} ${selectedQuote.name}${
-              selectedQuote.deliveryTime ? ` (${selectedQuote.deliveryTime} dias úteis)` : ''
-            } — ${formatBRL(hasPlastico ? selectedQuote.price : 0)}`
-          : null,
+        shippingLabel: confirmedShippingText,
         contentIds: items.map((it) => it.kitId),
         totalQty: totalCount,
       });
@@ -639,13 +759,19 @@ export default function BagDrawer({
         {step !== 'confirmed' && (
           <div className="shipping-bar-wrap">
             <span>
-              {isMixedCart
-                ? 'Frete fixo de R$ 12,00 (carrinho misto)'
-                : isPlasticoOnly
-                ? 'Frete calculado pelo Melhor Envio'
-                : 'Frete grátis para todo o Brasil'}
+              {!hasPlastico
+                ? 'Frete grátis para todo o Brasil'
+                : maxPlasticoUnits >= 100
+                ? 'Kit 100: frete grátis em SP e R$ 9,90 fixo fora de SP'
+                : maxPlasticoUnits >= 20
+                ? isMixedCart
+                  ? 'Carrinho misto: plástico grátis em SP e 40% off fora de SP'
+                  : 'Kits a partir de 20 un: frete grátis em SP e 40% off fora de SP'
+                : isMixedCart
+                ? 'Carrinho misto: frete proporcional ao plástico (veludo/madeira grátis)'
+                : 'Kit 10 unidades: frete integral pelo Melhor Envio'}
             </span>
-            {!hasPlastico && (
+            {(!hasPlastico || (hasPlastico && shippingFee === 0 && selectedQuote)) && (
               <div className="shipping-track" aria-hidden="true">
                 <div className="shipping-fill" style={{ width: '100%' }} />
               </div>
@@ -1063,6 +1189,13 @@ export default function BagDrawer({
                   <div className="bag-quotes-list" role="radiogroup" aria-label="Opções de frete">
                     {quotes.map((q) => {
                       const active = selectedQuoteId === q.id;
+                      const real = Number(q.realPrice ?? q.price);
+                      const charged =
+                        q.chargedPrice !== null && q.chargedPrice !== undefined
+                          ? Number(q.chargedPrice)
+                          : real;
+                      const discounted =
+                        hasPlastico && Number.isFinite(real) && charged < real - 0.004;
                       return (
                         <button
                           key={q.id}
@@ -1080,10 +1213,24 @@ export default function BagDrawer({
                               {q.deliveryTime
                                 ? `${q.deliveryTime} dias úteis`
                                 : 'Prazo informado na etiqueta'}
+                              {hasPlastico && q.ruleLabel ? ` · ${q.ruleLabel}` : ''}
                             </span>
                           </span>
-                          <span className="bag-quote-price tabular">
-                            {formatBRL(q.price)}
+                          <span className="bag-quote-price-col tabular">
+                            {hasPlastico && charged === 0 ? (
+                              <span className="bag-quote-price bag-quote-free">
+                                Frete grátis
+                              </span>
+                            ) : (
+                              <span className="bag-quote-price">
+                                {formatBRL(hasPlastico ? charged : 0)}
+                              </span>
+                            )}
+                            {discounted && (
+                              <span className="bag-quote-old-price">
+                                era {formatBRL(real)}
+                              </span>
+                            )}
                           </span>
                         </button>
                       );
@@ -1216,6 +1363,13 @@ export default function BagDrawer({
                   <div className="bag-quotes-list" role="radiogroup" aria-label="Opções de frete">
                     {quotes.map((q) => {
                       const active = selectedQuoteId === q.id;
+                      const real = Number(q.realPrice ?? q.price);
+                      const charged =
+                        q.chargedPrice !== null && q.chargedPrice !== undefined
+                          ? Number(q.chargedPrice)
+                          : real;
+                      const discounted =
+                        hasPlastico && Number.isFinite(real) && charged < real - 0.004;
                       return (
                         <button
                           key={q.id}
@@ -1233,10 +1387,24 @@ export default function BagDrawer({
                               {q.deliveryTime
                                 ? `${q.deliveryTime} dias úteis`
                                 : 'Prazo informado na etiqueta'}
+                              {hasPlastico && q.ruleLabel ? ` · ${q.ruleLabel}` : ''}
                             </span>
                           </span>
-                          <span className="bag-quote-price tabular">
-                            {formatBRL(q.price)}
+                          <span className="bag-quote-price-col tabular">
+                            {hasPlastico && charged === 0 ? (
+                              <span className="bag-quote-price bag-quote-free">
+                                Frete grátis
+                              </span>
+                            ) : (
+                              <span className="bag-quote-price">
+                                {formatBRL(hasPlastico ? charged : 0)}
+                              </span>
+                            )}
+                            {discounted && (
+                              <span className="bag-quote-old-price">
+                                era {formatBRL(real)}
+                              </span>
+                            )}
                           </span>
                         </button>
                       );
@@ -1393,22 +1561,45 @@ export default function BagDrawer({
           <div className="drawer-footer">
             <div className="drawer-summary-line">
               <span>Frete</span>
-              <span className={hasPlastico ? 'tabular' : undefined}>
-                {isMixedCart
-                  ? 'Fixo · R$ 12,00'
-                  : isPlasticoOnly
-                  ? selectedQuote && shippingFee !== null
-                    ? `${selectedQuote.company} · ${formatBRL(shippingFee)}`
-                    : 'Calcule pelo CEP'
-                  : selectedQuote
-                  ? `${selectedQuote.company} · Grátis`
-                  : 'Grátis'}
+              <span className={hasPlastico ? 'tabular bag-footer-ship-val' : undefined}>
+                {!hasPlastico
+                  ? selectedQuote
+                    ? `${selectedQuote.company} · Grátis`
+                    : 'Grátis'
+                  : !selectedQuote || shippingFee === null
+                  ? 'Calcule pelo CEP'
+                  : shippingFee === 0
+                  ? (
+                    <>
+                      <strong className="bag-quote-free">Frete grátis</strong>
+                      {hasShippingDiscount && selectedRealPrice !== null && (
+                        <span className="bag-quote-old-price">
+                          {' '}
+                          (era {formatBRL(selectedRealPrice)})
+                        </span>
+                      )}
+                    </>
+                  )
+                  : (
+                    <>
+                      <span>{formatBRL(shippingFee)}</span>
+                      {hasShippingDiscount && selectedRealPrice !== null && (
+                        <span className="bag-quote-old-price">
+                          {' '}
+                          (era {formatBRL(selectedRealPrice)})
+                        </span>
+                      )}
+                    </>
+                  )}
               </span>
             </div>
+            {hasPlastico && selectedRuleLabel && (
+              <p className="bag-shipping-rule-note">{selectedRuleLabel}</p>
+            )}
             <div className="drawer-total-row">
               <span>Total</span>
               <span className="drawer-total">
-                {isPlasticoOnly && shippingFee === null
+                {hasPlastico && shippingFee === null
                   ? `${formatBRL(subtotal)} + frete`
                   : formatBRL(orderTotal)}
               </span>
@@ -1419,7 +1610,7 @@ export default function BagDrawer({
                 className="btn btn-primary btn-full"
                 onClick={() => {
                   setSubmitError('');
-                  if (isPlasticoOnly && !selectedQuote) {
+                  if (hasPlastico && !selectedQuote) {
                     setShippingError(
                       'Informe seu CEP e clique em "Calcular" para escolher o frete antes de finalizar.'
                     );
