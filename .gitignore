@@ -22,7 +22,7 @@ Thumbs.db
 .idea/
 
 # Runtime store data (orders & real customer reviews)
-data/
+/data/
 
 # AI Studio internal workspace files
 .aistudio/

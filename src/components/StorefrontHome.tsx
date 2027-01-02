@@ -2,7 +2,7 @@ import {
   formatBRL,
   STOREFRONT_PRODUCTS,
   type ProductPageConfig,
-} from '../data/products';
+} from '../catalog/products';
 import { buildPathWithUtm } from '../utils/utm';
 
 interface StorefrontHomeProps {

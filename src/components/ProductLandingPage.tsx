@@ -4,7 +4,7 @@ import {
   formatBRL,
   type ProductKitOption,
   type ProductPageConfig,
-} from '../data/products';
+} from '../catalog/products';
 import type { PublicReview, ReviewStats } from '../types/reviews';
 
 interface ProductLandingPageProps {

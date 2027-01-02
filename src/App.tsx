@@ -22,7 +22,7 @@ import {
   type ActiveProductId,
   type ProductKitOption,
   type ProductPageConfig,
-} from './data/products';
+} from './catalog/products';
 import type {
   AuthRole,
   CustomerAddress,
