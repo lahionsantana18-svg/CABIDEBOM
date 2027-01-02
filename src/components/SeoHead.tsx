@@ -8,23 +8,22 @@ export interface SeoProductKit {
 }
 
 export interface SeoProductEntry {
-  id: 'veludo';
+  id: 'veludo' | 'madeira' | 'plastico' | 'infantil';
   name: string;
+  slug: string;
   description: string;
   image: string;
+  freeShippingAllBr?: boolean;
   kits: SeoProductKit[];
 }
 
 interface SeoHeadProps {
-  activeSection: string;
-  products: SeoProductEntry[];
-}
-
-interface RouteMeta {
   title: string;
   description: string;
+  canonicalPath: string;
   ogType: 'website' | 'product';
   image: string;
+  products: SeoProductEntry[];
 }
 
 const PROD_ORIGIN = 'https://cabidebom.com.br';
@@ -62,127 +61,81 @@ function upsertCanonical(href: string): void {
   el.setAttribute('href', href);
 }
 
-function getRouteMeta(section: string, origin: string): RouteMeta {
-  const veludoImg = toAbsoluteUrl(origin, '/assets/cabide/cabide-hero.png');
-
-  switch (section) {
-    case '#detalhes':
-      return {
-        title: 'Detalhes do Cabide de Veludo Preto — CABIDE BOM',
-        description:
-          'Veja de perto a textura do veludo antiderrapante, o gancho metálico cromado 360°, as cavas para alças e o perfil slim de 0,5 cm.',
-        ogType: 'product',
-        image: veludoImg,
-      };
-    case '#beneficios':
-      return {
-        title: 'Mais Espaço no Guarda-Roupa — Cabide de Veludo Preto | CABIDE BOM',
-        description:
-          'Até 2,5× mais peças no mesmo varão com o Cabide de Veludo Preto slim CABIDE BOM. Antideslizante, cavas para alças e barra para calças.',
-        ogType: 'website',
-        image: veludoImg,
-      };
-    case '#kits':
-      return {
-        title: 'Kit 10 Cabides de Veludo Preto — R$ 49,90 e Frete Grátis | CABIDE BOM',
-        description:
-          'Compre o Kit com 10 cabides de veludo preto antiderrapante por R$ 49,90 com frete grátis para todo o Brasil. Pagamento via Pix ou boleto pelo Banco Cora.',
-        ogType: 'product',
-        image: veludoImg,
-      };
-    case '#duvidas':
-      return {
-        title: 'Dúvidas Frequentes — Cabide de Veludo Preto | CABIDE BOM',
-        description:
-          'Tire suas dúvidas sobre frete grátis, entrega, pagamento via Banco Cora, garantia de 30 dias e rastreio em Meus pedidos.',
-        ogType: 'website',
-        image: veludoImg,
-      };
-    case '#avaliacoes':
-      return {
-        title: 'Avaliações de Clientes — Cabide de Veludo Preto | CABIDE BOM',
-        description:
-          'Veja avaliações reais de clientes que compraram o Kit 10 Cabides de Veludo Preto na CABIDE BOM.',
-        ogType: 'website',
-        image: veludoImg,
-      };
-    default:
-      return {
-        title: 'CABIDE BOM — Cabide de Veludo Preto Slim (Kit 10 unidades)',
-        description:
-          'Cabide de Veludo Preto antiderrapante com perfil ultrafino de 0,5 cm, gancho cromado giratório e barra reta. Kit com 10 unidades por R$ 49,90 e frete grátis para todo o Brasil.',
-        ogType: 'product',
-        image: veludoImg,
-      };
-  }
-}
-
-export default function SeoHead({ activeSection, products }: SeoHeadProps) {
+export default function SeoHead({
+  title,
+  description,
+  canonicalPath,
+  ogType,
+  image,
+  products,
+}: SeoHeadProps) {
   useEffect(() => {
     const origin = resolveSiteOrigin();
-    const canonicalUrl = `${origin}${window.location.pathname}`;
-    const meta = getRouteMeta(activeSection, origin);
+    const canonicalUrl = `${origin}${canonicalPath.startsWith('/') ? canonicalPath : `/${canonicalPath}`}`;
+    const absImage = toAbsoluteUrl(origin, image);
 
-    document.title = meta.title;
-    upsertMeta('name', 'description', meta.description);
+    document.title = title;
+    upsertMeta('name', 'description', description);
     upsertCanonical(canonicalUrl);
 
-    upsertMeta('property', 'og:type', meta.ogType);
+    upsertMeta('property', 'og:type', ogType);
     upsertMeta('property', 'og:site_name', 'CABIDE BOM');
     upsertMeta('property', 'og:locale', 'pt_BR');
-    upsertMeta('property', 'og:url', activeSection ? `${canonicalUrl}${activeSection}` : canonicalUrl);
-    upsertMeta('property', 'og:title', meta.title);
-    upsertMeta('property', 'og:description', meta.description);
-    upsertMeta('property', 'og:image', meta.image);
+    upsertMeta('property', 'og:url', canonicalUrl);
+    upsertMeta('property', 'og:title', title);
+    upsertMeta('property', 'og:description', description);
+    upsertMeta('property', 'og:image', absImage);
 
     upsertMeta('name', 'twitter:card', 'summary_large_image');
-    upsertMeta('name', 'twitter:title', meta.title);
-    upsertMeta('name', 'twitter:description', meta.description);
-    upsertMeta('name', 'twitter:image', meta.image);
-  }, [activeSection]);
+    upsertMeta('name', 'twitter:title', title);
+    upsertMeta('name', 'twitter:description', description);
+    upsertMeta('name', 'twitter:image', absImage);
+  }, [title, description, canonicalPath, ogType, image]);
 
   useEffect(() => {
     const origin = resolveSiteOrigin();
-    const baseUrl = `${origin}${window.location.pathname}`;
 
     const graph = products.map((product) => {
-      const kit = product.kits[0];
+      const productUrl = `${origin}${product.slug}`;
       return {
         '@type': 'Product',
-        '@id': `${baseUrl}#product-veludo`,
+        '@id': `${productUrl}#product-${product.id}`,
         name: product.name,
         description: product.description,
         image: toAbsoluteUrl(origin, product.image),
-        category: 'Cabide organizador antideslizante slim',
         brand: {
           '@type': 'Brand',
           name: 'CABIDE BOM',
         },
-        offers: {
+        offers: product.kits.map((kit) => ({
           '@type': 'Offer',
           name: `${product.name} — ${kit.label}`,
           sku: kit.id,
-          url: `${baseUrl}#kits`,
+          url: productUrl,
           priceCurrency: 'BRL',
           price: Number(kit.price).toFixed(2),
           availability: 'https://schema.org/InStock',
-          shippingDetails: {
-            '@type': 'OfferShippingDetails',
-            shippingRate: {
-              '@type': 'MonetaryAmount',
-              value: '0.00',
-              currency: 'BRL',
-            },
-            shippingDestination: {
-              '@type': 'DefinedRegion',
-              addressCountry: 'BR',
-            },
-          },
+          ...(product.freeShippingAllBr
+            ? {
+                shippingDetails: {
+                  '@type': 'OfferShippingDetails',
+                  shippingRate: {
+                    '@type': 'MonetaryAmount',
+                    value: '0.00',
+                    currency: 'BRL',
+                  },
+                  shippingDestination: {
+                    '@type': 'DefinedRegion',
+                    addressCountry: 'BR',
+                  },
+                },
+              }
+            : {}),
           seller: {
             '@type': 'Organization',
             name: 'CABIDE BOM',
           },
-        },
+        })),
       };
     });
 

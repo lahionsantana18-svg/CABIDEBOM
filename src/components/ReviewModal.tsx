@@ -3,6 +3,9 @@ import { ChangeEvent, FormEvent, useEffect, useRef, useState } from 'react';
 interface ReviewModalProps {
   open: boolean;
   authToken?: string;
+  productId?: 'veludo' | 'madeira' | 'plastico' | 'infantil';
+  productName?: string;
+  productImage?: string;
   onClose: () => void;
 }
 
@@ -55,6 +58,9 @@ async function compressImageToDataUrl(file: File): Promise<string> {
 export default function ReviewModal({
   open,
   authToken = '',
+  productId = 'veludo',
+  productName = 'Cabide de Veludo Preto',
+  productImage = '/assets/cabide/cabide-hero.png',
   onClose,
 }: ReviewModalProps) {
   const [rating, setRating] = useState<number>(0);
@@ -120,7 +126,7 @@ export default function ReviewModal({
         credentials: 'include',
         headers,
         body: JSON.stringify({
-          productId: 'veludo',
+          productId,
           rating,
           comment: comment.trim(),
           photoDataUrl,
@@ -195,13 +201,13 @@ export default function ReviewModal({
               <div className="field-group">
                 <div className="review-hanger-single">
                   <img
-                    src="/assets/cabide/cabide-hero.png"
-                    alt="Cabide de Veludo Preto"
+                    src={productImage}
+                    alt={productName}
                     className="review-hanger-img"
                   />
                   <div>
-                    <span className="review-hanger-name">Cabide de Veludo Preto</span>
-                    <span className="review-hanger-sub">Kit 10 unidades</span>
+                    <span className="review-hanger-name">{productName}</span>
+                    <span className="review-hanger-sub">Avaliação verificada</span>
                   </div>
                 </div>
               </div>

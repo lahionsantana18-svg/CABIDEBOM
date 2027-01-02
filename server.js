@@ -1327,9 +1327,17 @@ const SHIPPING_PACKAGES_KEY = 'shipping_packages_v1';
 
 // Initial per-variation shipping dimensions (single source of truth persisted in store_settings)
 const DEFAULT_SHIPPING_PACKAGES = {
-  'veludo-10': { weight: 0.8, length: 44, width: 28, height: 10 },
-  'madeira-10': { weight: 1.55, length: 46, width: 30, height: 15 },
+  'veludo-20': { weight: 1.5, length: 44, width: 28, height: 18 },
+  'veludo-30': { weight: 2.2, length: 44, width: 30, height: 24 },
+  'veludo-50': { weight: 3.6, length: 46, width: 32, height: 32 },
+  'veludo-100': { weight: 7.2, length: 50, width: 36, height: 45 },
+  'madeira-20': { weight: 3.0, length: 46, width: 30, height: 28 },
+  'madeira-30': { weight: 4.5, length: 48, width: 32, height: 38 },
+  'madeira-50': { weight: 7.5, length: 50, width: 35, height: 50 },
   'plastico-20': { weight: 1.08, length: 42, width: 24, height: 12 },
+  'plastico-30': { weight: 1.58, length: 42, width: 24, height: 16 },
+  'plastico-50': { weight: 2.6, length: 44, width: 26, height: 24 },
+  'plastico-100': { weight: 5.1, length: 48, width: 30, height: 36 },
   'infantil-20': { weight: 1.08, length: 42, width: 24, height: 12 },
 };
 
@@ -1842,13 +1850,21 @@ function calculatePlasticoShippingBreakdown({
 // Authoritative product & kit pricing catalog (prevents client-side price tampering)
 const OFFICIAL_KIT_CATALOG = {
   veludo: {
-    'veludo-10': { units: 10, price: 49.9, label: 'Kit 10 unidades' },
+    'veludo-20': { units: 20, price: 89.9, label: 'Kit 20 unidades' },
+    'veludo-30': { units: 30, price: 124.9, label: 'Kit 30 unidades' },
+    'veludo-50': { units: 50, price: 189.9, label: 'Kit 50 unidades' },
+    'veludo-100': { units: 100, price: 349.9, label: 'Kit 100 unidades' },
   },
   madeira: {
-    'madeira-10': { units: 10, price: 84.9, label: 'Kit 10 unidades' },
+    'madeira-20': { units: 20, price: 154.9, label: 'Kit 20 unidades' },
+    'madeira-30': { units: 30, price: 219.9, label: 'Kit 30 unidades' },
+    'madeira-50': { units: 50, price: 339.9, label: 'Kit 50 unidades' },
   },
   plastico: {
     'plastico-20': { units: 20, price: 29.9, label: 'Kit 20 unidades' },
+    'plastico-30': { units: 30, price: 42.9, label: 'Kit 30 unidades' },
+    'plastico-50': { units: 50, price: 67.9, label: 'Kit 50 unidades' },
+    'plastico-100': { units: 100, price: 124.9, label: 'Kit 100 unidades' },
   },
   infantil: {
     'infantil-20': { units: 20, price: 29.9, label: 'Kit 20 unidades' },

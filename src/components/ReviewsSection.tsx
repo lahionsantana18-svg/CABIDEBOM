@@ -8,6 +8,7 @@ interface ReviewsSectionProps {
   reviews: PublicReview[];
   stats: ReviewStats;
   loading: boolean;
+  productName?: string;
   onOpenReview: () => void;
 }
 
@@ -47,6 +48,7 @@ export default function ReviewsSection({
   reviews,
   stats,
   loading,
+  productName = 'Cabide de Veludo Preto',
   onOpenReview,
 }: ReviewsSectionProps) {
   return (
@@ -142,9 +144,7 @@ export default function ReviewsSection({
                     )}
                   </div>
                   <div className="review-meta-line">
-                    <span className="review-product-tag">
-                      Cabide de Veludo Preto
-                    </span>
+                    <span className="review-product-tag">{productName}</span>
                   </div>
                 </div>
               </article>
