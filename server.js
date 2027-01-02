@@ -259,7 +259,7 @@ function buildPublicStoreConfig() {
   };
 }
 
-function createRateLimiter({ windowMs, max }) {
+function createRateLimiter({ windowMs, max, name = 'limiter' }) {
   const buckets = new Map();
   setInterval(() => {
     const now = Date.now();
@@ -283,10 +283,11 @@ function createRateLimiter({ windowMs, max }) {
 
     existing.count += 1;
     if (existing.count > max) {
-      res.setHeader(
-        'Retry-After',
-        String(Math.ceil((existing.resetAt - now) / 1000))
+      const retryAfterSec = Math.max(1, Math.ceil((existing.resetAt - now) / 1000));
+      console.warn(
+        `[RATE_LIMIT_429] limiter=${name} method=${req.method} path=${req.path} ip=${ip} count=${existing.count}/${max} retryAfter=${retryAfterSec}s`
       );
+      res.setHeader('Retry-After', String(retryAfterSec));
       res.status(429).json({
         error: 'Muitas requisições. Tente novamente em instantes.',
       });
@@ -297,11 +298,10 @@ function createRateLimiter({ windowMs, max }) {
 }
 
 function getClientIp(req) {
-  const forwarded = req.headers['x-forwarded-for'];
-  if (typeof forwarded === 'string' && forwarded.trim()) {
-    return forwarded.split(',')[0].trim();
+  if (typeof req.ip === 'string' && req.ip.trim()) {
+    return req.ip.trim();
   }
-  return req.socket.remoteAddress || 'unknown';
+  return req.socket?.remoteAddress || 'unknown';
 }
 
 function safeSendWs(ws, payload) {
@@ -2399,14 +2399,15 @@ async function startServer() {
   await initDatabase({ requireMysql: isProd && !isCloudRunEnv });
   const app = express();
   const allowedOrigins = getAllowedOrigins();
-  const apiRateLimiter = createRateLimiter({ windowMs: 60_000, max: 120 });
-  const chatRateLimiter = createRateLimiter({ windowMs: 60_000, max: 20 });
-  const writeRateLimiter = createRateLimiter({ windowMs: 60_000, max: 30 });
-  const reviewRateLimiter = createRateLimiter({ windowMs: 15 * 60_000, max: 3 });
-  const trackClickRateLimiter = createRateLimiter({ windowMs: 60_000, max: 60 });
-  const webhookRateLimiter = createRateLimiter({ windowMs: 60_000, max: 120 });
-  const authRateLimiter = createRateLimiter({ windowMs: 60_000, max: 20 });
-  const loginRateLimiter = createRateLimiter({ windowMs: 5 * 60_000, max: 20 });
+  const apiRateLimiter = createRateLimiter({ windowMs: 60_000, max: 300, name: 'api' });
+  const chatRateLimiter = createRateLimiter({ windowMs: 60_000, max: 20, name: 'chat' });
+  const writeRateLimiter = createRateLimiter({ windowMs: 60_000, max: 60, name: 'write' });
+  const quoteRateLimiter = createRateLimiter({ windowMs: 60_000, max: 60, name: 'quote' });
+  const reviewRateLimiter = createRateLimiter({ windowMs: 15 * 60_000, max: 10, name: 'review' });
+  const trackClickRateLimiter = createRateLimiter({ windowMs: 60_000, max: 60, name: 'trackClick' });
+  const webhookRateLimiter = createRateLimiter({ windowMs: 60_000, max: 120, name: 'webhook' });
+  const authRateLimiter = createRateLimiter({ windowMs: 60_000, max: 20, name: 'auth' });
+  const loginRateLimiter = createRateLimiter({ windowMs: 5 * 60_000, max: 20, name: 'login' });
   const recentReviewDigests = new Map();
   const REVIEW_DEDUP_WINDOW_MS = 30 * 60_000;
   const MAX_PENDING_REVIEWS = 100;
@@ -2416,7 +2417,12 @@ async function startServer() {
   });
 
   app.disable('x-powered-by');
-  app.set('trust proxy', 1);
+  const rawTrustProxyHops = Number.parseInt(String(process.env.TRUST_PROXY_HOPS ?? ''), 10);
+  const trustProxyHops =
+    Number.isInteger(rawTrustProxyHops) && rawTrustProxyHops >= 0 && rawTrustProxyHops <= 5
+      ? rawTrustProxyHops
+      : 1;
+  app.set('trust proxy', trustProxyHops);
 
   // Security headers compatible with Hostinger production and AI Studio preview iframe
   app.use(
@@ -7904,7 +7910,7 @@ async function startServer() {
   );
 
   // Public shipping quote: uses ONLY admin-saved origin CEP + active store Melhor Envio session
-  app.post('/api/melhorenvio/calculate', writeRateLimiter, async (req, res) => {
+  app.post('/api/melhorenvio/calculate', quoteRateLimiter, async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     if (!isAllowedMutationOrigin(req, allowedOrigins)) {
       res.status(403).json({ error: 'Origem não autorizada.' });

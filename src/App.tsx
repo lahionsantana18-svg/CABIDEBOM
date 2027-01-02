@@ -272,17 +272,20 @@ export default function App() {
 
   useEffect(() => {
     fetchPublicReviews();
+    let lastPackagesFetchAt = Date.now();
     fetchPublicShippingPackages();
-    const onVisible = () => {
-      if (document.visibilityState === 'visible') {
-        fetchPublicShippingPackages();
-      }
+    const refreshPackagesThrottled = () => {
+      if (document.visibilityState !== 'visible') return;
+      const now = Date.now();
+      if (now - lastPackagesFetchAt < 5000) return;
+      lastPackagesFetchAt = now;
+      fetchPublicShippingPackages();
     };
-    window.addEventListener('focus', fetchPublicShippingPackages);
-    document.addEventListener('visibilitychange', onVisible);
+    window.addEventListener('focus', refreshPackagesThrottled);
+    document.addEventListener('visibilitychange', refreshPackagesThrottled);
     return () => {
-      window.removeEventListener('focus', fetchPublicShippingPackages);
-      document.removeEventListener('visibilitychange', onVisible);
+      window.removeEventListener('focus', refreshPackagesThrottled);
+      document.removeEventListener('visibilitychange', refreshPackagesThrottled);
     };
   }, []);
 
