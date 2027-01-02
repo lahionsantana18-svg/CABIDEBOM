@@ -8,7 +8,7 @@ export interface SeoProductKit {
 }
 
 export interface SeoProductEntry {
-  id: 'veludo' | 'madeira' | 'plastico' | 'infantil';
+  id: 'veludo';
   name: string;
   description: string;
   image: string;
@@ -17,7 +17,6 @@ export interface SeoProductEntry {
 
 interface SeoHeadProps {
   activeSection: string;
-  selectedProductId: 'veludo' | 'madeira' | 'plastico' | 'infantil';
   products: SeoProductEntry[];
 }
 
@@ -63,149 +62,66 @@ function upsertCanonical(href: string): void {
   el.setAttribute('href', href);
 }
 
-function getRouteMeta(
-  section: string,
-  selectedProductId: 'veludo' | 'madeira' | 'plastico' | 'infantil',
-  origin: string
-): RouteMeta {
+function getRouteMeta(section: string, origin: string): RouteMeta {
   const veludoImg = toAbsoluteUrl(origin, '/assets/cabide/cabide-hero.png');
-  const madeiraImg = toAbsoluteUrl(origin, '/assets/cabide/cabide-madeira.png');
-  const plasticoImg = toAbsoluteUrl(origin, '/assets/cabide/cabide-plastico.png');
-  const infantilImg = toAbsoluteUrl(
-    origin,
-    '/assets/cabide/cabide-infantil-rosa.png'
-  );
-  const isMadeira = selectedProductId === 'madeira';
-  const isPlastico = selectedProductId === 'plastico';
-  const isInfantil = selectedProductId === 'infantil';
-  void infantilImg;
-  void isInfantil;
 
   switch (section) {
-    case '#colecao':
-      return {
-        title: 'Cabides de Veludo, Madeira e Plástico Preto — CABIDE BOM',
-        description:
-          'Compare nossos três modelos de cabides organizadores: veludo preto slim, madeira natural maciça e plástico preto leve e prático. Escolha o kit ideal.',
-        ogType: 'website',
-        image: veludoImg,
-      };
     case '#detalhes':
-      return isPlastico
-        ? {
-            title: 'Detalhes do Cabide de Plástico Preto — CABIDE BOM',
-            description:
-              'Cabide de plástico preto leve e prático, com acabamento fosco, gancho curvo, barra inferior reta para calças e saias e encaixes laterais para alças.',
-            ogType: 'product',
-            image: plasticoImg,
-          }
-        : isMadeira
-        ? {
-            title: 'Detalhes do Cabide de Madeira Natural — CABIDE BOM',
-            description:
-              'Veja de perto o gancho cromado giratório, cavas esculpidas, madeira maciça envernizada e barra inferior do cabide organizador CABIDE BOM.',
-            ogType: 'product',
-            image: madeiraImg,
-          }
-        : {
-            title: 'Detalhes do Cabide de Veludo Preto Slim — CABIDE BOM',
-            description:
-              'Conheça o gancho cromado, cavas para alças, acabamento aveludado antideslizante e perfil slim ultrafino do cabide organizador CABIDE BOM.',
-            ogType: 'product',
-            image: veludoImg,
-          };
-    case '#comparativo':
       return {
-        title: 'Cabide Slim vs Cabide Comum — CABIDE BOM',
+        title: 'Detalhes do Cabide de Veludo Preto — CABIDE BOM',
         description:
-          'Compare o espaço ocupado no varão entre o cabide slim antideslizante de veludo CABIDE BOM (0,5 cm) e um cabide comum. Organize mais roupas no mesmo espaço.',
+          'Veja de perto a textura do veludo antiderrapante, o gancho metálico cromado 360°, as cavas para alças e o perfil slim de 0,5 cm.',
+        ogType: 'product',
+        image: veludoImg,
+      };
+    case '#beneficios':
+      return {
+        title: 'Mais Espaço no Guarda-Roupa — Cabide de Veludo Preto | CABIDE BOM',
+        description:
+          'Até 2,5× mais peças no mesmo varão com o Cabide de Veludo Preto slim CABIDE BOM. Antideslizante, cavas para alças e barra para calças.',
         ogType: 'website',
         image: veludoImg,
       };
-    case '#video':
-      return isPlastico
-        ? {
-            title: 'Cabide de Plástico Preto — CABIDE BOM',
-            description:
-              'Conheça o cabide de plástico preto fosco: leve e prático, indicado para roupas leves como camisas e camisetas, com barra reta e encaixes para alças.',
-            ogType: 'product',
-            image: plasticoImg,
-          }
-        : isMadeira
-        ? {
-            title: 'Cabide de Madeira Natural 360° — CABIDE BOM',
-            description:
-              'Explore o cabide de madeira natural maciça em todos os ângulos: corpo estruturado para blazers e casacos com barra inferior firme para calças.',
-            ogType: 'product',
-            image: madeiraImg,
-          }
-        : {
-            title: 'Vídeo do Cabide de Veludo Antideslizante — CABIDE BOM',
-            description:
-              'Assista à apresentação do cabide de veludo preto slim com gancho giratório cromado, cavas para alças e barra reta para calças.',
-            ogType: 'product',
-            image: veludoImg,
-          };
     case '#kits':
-      return isPlastico
-        ? {
-            title: 'Kit Cabide de Plástico Preto (10 a 100 un) — CABIDE BOM',
-            description:
-              'Escolha seu kit de cabides de plástico preto fosco com 10, 20, 30, 50 ou 100 unidades. Leve e prático para camisas, camisetas e roupas leves.',
-            ogType: 'product',
-            image: plasticoImg,
-          }
-        : isMadeira
-        ? {
-            title: 'Kit Cabide de Madeira Natural (6 a 50 un) — CABIDE BOM',
-            description:
-              'Monte seu kit de cabides de madeira maciça natural com 6, 12, 24 ou 50 unidades. Ideal para casacos, blazers, ternos e calças sociais.',
-            ogType: 'product',
-            image: madeiraImg,
-          }
-        : {
-            title: 'Kit Cabide de Veludo Preto Slim (10 a 100 un) — CABIDE BOM',
-            description:
-              'Escolha seu kit de cabides de veludo preto antideslizante slim com 10, 20, 50 ou 100 unidades para organizar camisas, vestidos e calças.',
-            ogType: 'product',
-            image: veludoImg,
-          };
+      return {
+        title: 'Kit 10 Cabides de Veludo Preto — R$ 49,90 e Frete Grátis | CABIDE BOM',
+        description:
+          'Compre o Kit com 10 cabides de veludo preto antiderrapante por R$ 49,90 com frete grátis para todo o Brasil. Pagamento via Pix ou boleto pelo Banco Cora.',
+        ogType: 'product',
+        image: veludoImg,
+      };
+    case '#duvidas':
+      return {
+        title: 'Dúvidas Frequentes — Cabide de Veludo Preto | CABIDE BOM',
+        description:
+          'Tire suas dúvidas sobre frete grátis, entrega, pagamento via Banco Cora, garantia de 30 dias e rastreio em Meus pedidos.',
+        ogType: 'website',
+        image: veludoImg,
+      };
     case '#avaliacoes':
       return {
-        title: 'Avaliações de Clientes — CABIDE BOM',
+        title: 'Avaliações de Clientes — Cabide de Veludo Preto | CABIDE BOM',
         description:
-          'Confira avaliações publicadas por clientes reais sobre os kits de cabides organizadores de veludo preto, madeira natural e plástico preto da CABIDE BOM.',
-        ogType: 'website',
-        image: veludoImg,
-      };
-    case '#rastreio-envio':
-      return {
-        title: 'Envio e Rastreio de Pedidos — CABIDE BOM',
-        description:
-          'Entenda como funciona a preparação, o envio e o acompanhamento em tempo real dos seus kits de cabides organizadores CABIDE BOM.',
+          'Veja avaliações reais de clientes que compraram o Kit 10 Cabides de Veludo Preto na CABIDE BOM.',
         ogType: 'website',
         image: veludoImg,
       };
     default:
       return {
-        title: 'CABIDE BOM — Cabides de Veludo, Madeira e Plástico Preto',
+        title: 'CABIDE BOM — Cabide de Veludo Preto Slim (Kit 10 unidades)',
         description:
-          'Organize seu guarda-roupa com kits de cabides CABIDE BOM: veludo preto slim, madeira natural maciça e plástico preto leve e prático. Compre direto no site.',
-        ogType: 'website',
+          'Cabide de Veludo Preto antiderrapante com perfil ultrafino de 0,5 cm, gancho cromado giratório e barra reta. Kit com 10 unidades por R$ 49,90 e frete grátis para todo o Brasil.',
+        ogType: 'product',
         image: veludoImg,
       };
   }
 }
 
-export default function SeoHead({
-  activeSection,
-  selectedProductId,
-  products,
-}: SeoHeadProps) {
+export default function SeoHead({ activeSection, products }: SeoHeadProps) {
   useEffect(() => {
     const origin = resolveSiteOrigin();
     const canonicalUrl = `${origin}${window.location.pathname}`;
-    const meta = getRouteMeta(activeSection, selectedProductId, origin);
+    const meta = getRouteMeta(activeSection, origin);
 
     document.title = meta.title;
     upsertMeta('name', 'description', meta.description);
@@ -223,61 +139,50 @@ export default function SeoHead({
     upsertMeta('name', 'twitter:title', meta.title);
     upsertMeta('name', 'twitter:description', meta.description);
     upsertMeta('name', 'twitter:image', meta.image);
-  }, [activeSection, selectedProductId]);
+  }, [activeSection]);
 
   useEffect(() => {
     const origin = resolveSiteOrigin();
     const baseUrl = `${origin}${window.location.pathname}`;
 
     const graph = products.map((product) => {
-      const prices = product.kits
-        .map((k) => Number(k.price))
-        .filter((p) => Number.isFinite(p) && p > 0);
-      const lowPrice = prices.length > 0 ? Math.min(...prices) : undefined;
-      const highPrice = prices.length > 0 ? Math.max(...prices) : undefined;
-
-      const offers = product.kits.map((kit) => ({
-        '@type': 'Offer',
-        name: `${product.name} — ${kit.label}`,
-        sku: kit.id,
-        url: `${baseUrl}#kits`,
-        priceCurrency: 'BRL',
-        price: Number(kit.price).toFixed(2),
-        availability: 'https://schema.org/InStock',
-        seller: {
-          '@type': 'Organization',
-          name: 'CABIDE BOM',
-        },
-      }));
-
+      const kit = product.kits[0];
       return {
         '@type': 'Product',
-        '@id': `${baseUrl}#product-${product.id}`,
+        '@id': `${baseUrl}#product-veludo`,
         name: product.name,
         description: product.description,
         image: toAbsoluteUrl(origin, product.image),
-        category:
-          product.id === 'veludo'
-            ? 'Cabide organizador antideslizante slim'
-            : product.id === 'madeira'
-            ? 'Cabide organizador de madeira maciça'
-            : 'Cabide de plástico preto leve e prático',
+        category: 'Cabide organizador antideslizante slim',
         brand: {
           '@type': 'Brand',
           name: 'CABIDE BOM',
         },
-        offers:
-          offers.length > 1 && lowPrice !== undefined && highPrice !== undefined
-            ? {
-                '@type': 'AggregateOffer',
-                priceCurrency: 'BRL',
-                lowPrice: lowPrice.toFixed(2),
-                highPrice: highPrice.toFixed(2),
-                offerCount: offers.length,
-                availability: 'https://schema.org/InStock',
-                offers,
-              }
-            : offers[0],
+        offers: {
+          '@type': 'Offer',
+          name: `${product.name} — ${kit.label}`,
+          sku: kit.id,
+          url: `${baseUrl}#kits`,
+          priceCurrency: 'BRL',
+          price: Number(kit.price).toFixed(2),
+          availability: 'https://schema.org/InStock',
+          shippingDetails: {
+            '@type': 'OfferShippingDetails',
+            shippingRate: {
+              '@type': 'MonetaryAmount',
+              value: '0.00',
+              currency: 'BRL',
+            },
+            shippingDestination: {
+              '@type': 'DefinedRegion',
+              addressCountry: 'BR',
+            },
+          },
+          seller: {
+            '@type': 'Organization',
+            name: 'CABIDE BOM',
+          },
+        },
       };
     });
 

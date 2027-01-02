@@ -1,8 +1,6 @@
-import { useState } from 'react';
 import {
   formatShortDateBR,
   type PublicReview,
-  type ReviewProductId,
   type ReviewStats,
 } from '../types/reviews';
 
@@ -12,8 +10,6 @@ interface ReviewsSectionProps {
   loading: boolean;
   onOpenReview: () => void;
 }
-
-type ReviewFilter = 'all' | ReviewProductId;
 
 function StarRow({
   rating,
@@ -53,33 +49,17 @@ export default function ReviewsSection({
   loading,
   onOpenReview,
 }: ReviewsSectionProps) {
-  const [filter, setFilter] = useState<ReviewFilter>('all');
-
-  const visibleReviews =
-    filter === 'all'
-      ? reviews
-      : reviews.filter((r) => r.productId === filter);
-
-  const activeAvg =
-    filter === 'all' ? stats.average : stats.byProduct[filter].average;
-  const activeCount =
-    filter === 'all' ? stats.count : stats.byProduct[filter].count;
-
   return (
     <section id="avaliacoes" className="reviews-section">
       <div className="container">
         <div className="reviews-header">
           <div>
             <h2 className="section-title">Avaliações dos clientes</h2>
-            <p className="section-sub">
-              Avaliações enviadas por clientes e revisadas antes da publicação
-              para evitar spam e conteúdo impróprio.
-            </p>
           </div>
 
           <button
             type="button"
-            className="btn btn-primary"
+            className="btn btn-secondary"
             onClick={onOpenReview}
           >
             Avaliar
@@ -89,15 +69,15 @@ export default function ReviewsSection({
         <div className="reviews-summary-card">
           <div className="reviews-score-block">
             <div className="reviews-score-number tabular">
-              {activeCount > 0 ? activeAvg.toFixed(1).replace('.', ',') : '—'}
+              {stats.count > 0 ? stats.average.toFixed(1).replace('.', ',') : '—'}
             </div>
-            <StarRow rating={activeCount > 0 ? activeAvg : 0} size={18} />
+            <StarRow rating={stats.count > 0 ? stats.average : 0} size={18} />
             <span className="reviews-score-meta tabular">
-              {activeCount === 0
+              {stats.count === 0
                 ? 'Nenhuma avaliação publicada ainda'
-                : activeCount === 1
+                : stats.count === 1
                 ? '1 avaliação verificada'
-                : `${activeCount} avaliações verificadas`}
+                : `${stats.count} avaliações verificadas`}
             </span>
           </div>
 
@@ -121,105 +101,19 @@ export default function ReviewsSection({
           </div>
         </div>
 
-        <div className="reviews-toolbar">
-          <div
-            className="segmented-control"
-            role="tablist"
-            aria-label="Filtrar avaliações por modelo"
-          >
-            <button
-              type="button"
-              role="tab"
-              aria-selected={filter === 'all'}
-              className={`seg-btn${filter === 'all' ? ' is-active' : ''}`}
-              onClick={() => setFilter('all')}
-            >
-              Todos ({stats.count})
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={filter === 'veludo'}
-              className={`seg-btn${filter === 'veludo' ? ' is-active' : ''}`}
-              onClick={() => setFilter('veludo')}
-            >
-              Veludo Preto ({stats.byProduct.veludo.count})
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={filter === 'madeira'}
-              className={`seg-btn${filter === 'madeira' ? ' is-active' : ''}`}
-              onClick={() => setFilter('madeira')}
-            >
-              Madeira Natural ({stats.byProduct.madeira.count})
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={filter === 'plastico'}
-              className={`seg-btn${filter === 'plastico' ? ' is-active' : ''}`}
-              onClick={() => setFilter('plastico')}
-            >
-              Plástico Preto ({stats.byProduct.plastico.count})
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={filter === 'infantil'}
-              className={`seg-btn${filter === 'infantil' ? ' is-active' : ''}`}
-              onClick={() => setFilter('infantil')}
-            >
-              Infantis ({stats.byProduct.infantil?.count ?? 0})
-            </button>
-          </div>
-        </div>
-
         {loading ? (
           <div className="reviews-empty">
             <p className="reviews-empty-text">Carregando avaliações…</p>
           </div>
-        ) : visibleReviews.length === 0 ? (
+        ) : reviews.length === 0 ? (
           <div className="reviews-empty">
-            <div className="reviews-empty-icon" aria-hidden="true">
-              <svg
-                width="26"
-                height="26"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="1.6"
-                strokeLinejoin="round"
-              >
-                <path d="M12 2.5L14.9 8.4L21.4 9.3L16.7 13.9L17.8 20.4L12 17.3L6.2 20.4L7.3 13.9L2.6 9.3L9.1 8.4L12 2.5Z" />
-              </svg>
-            </div>
-            <h3 className="reviews-empty-title">
-              {filter === 'all'
-                ? 'Seja o primeiro a avaliar.'
-                : `Nenhuma avaliação de ${
-                    filter === 'veludo'
-                      ? 'Veludo Preto'
-                      : filter === 'madeira'
-                      ? 'Madeira Natural'
-                      : 'Plástico Preto'
-                  } ainda.`}
-            </h3>
             <p className="reviews-empty-text">
-              Não exibimos notas nem comentários fictícios. Recebeu seus cabides?
-              Envie sua avaliação em segundos.
+              Ainda não há avaliações publicadas. Mostramos apenas relatos reais de clientes.
             </p>
-            <button
-              type="button"
-              className="btn btn-primary"
-              onClick={onOpenReview}
-            >
-              Avaliar
-            </button>
           </div>
         ) : (
           <div className="reviews-grid">
-            {visibleReviews.map((review) => (
+            {reviews.map((review) => (
               <article key={review.id} className="review-card">
                 <div className="review-card-head">
                   <StarRow rating={review.rating} size={15} />
@@ -235,7 +129,7 @@ export default function ReviewsSection({
                 {review.photoUrl && (
                   <img
                     src={review.photoUrl}
-                    alt={`Foto do ${review.productName} enviada por ${review.authorName}`}
+                    alt={`Foto do Cabide de Veludo Preto enviada por ${review.authorName}`}
                     className="review-card-photo"
                   />
                 )}
@@ -249,7 +143,7 @@ export default function ReviewsSection({
                   </div>
                   <div className="review-meta-line">
                     <span className="review-product-tag">
-                      {review.productName}
+                      Cabide de Veludo Preto
                     </span>
                   </div>
                 </div>

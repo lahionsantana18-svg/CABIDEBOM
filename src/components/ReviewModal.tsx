@@ -1,38 +1,10 @@
 import { ChangeEvent, FormEvent, useEffect, useRef, useState } from 'react';
-import type { ReviewProductId } from '../types/reviews';
 
 interface ReviewModalProps {
   open: boolean;
   authToken?: string;
   onClose: () => void;
 }
-
-const HANGER_CHOICES: Array<{
-  id: ReviewProductId;
-  label: string;
-  image: string;
-}> = [
-  {
-    id: 'veludo',
-    label: 'Cabide de Veludo',
-    image: '/assets/cabide/cabide-hero.png',
-  },
-  {
-    id: 'madeira',
-    label: 'Cabide de Madeira',
-    image: '/assets/cabide/cabide-madeira.png',
-  },
-  {
-    id: 'plastico',
-    label: 'Cabide de Plástico Preto',
-    image: '/assets/cabide/cabide-plastico.png',
-  },
-  {
-    id: 'infantil',
-    label: 'Cabides Infantis',
-    image: '/assets/cabide/cabide-infantil-rosa.png',
-  },
-];
 
 async function compressImageToDataUrl(file: File): Promise<string> {
   const allowed = ['image/jpeg', 'image/png', 'image/webp'];
@@ -85,7 +57,6 @@ export default function ReviewModal({
   authToken = '',
   onClose,
 }: ReviewModalProps) {
-  const [selectedProduct, setSelectedProduct] = useState<ReviewProductId | null>(null);
   const [rating, setRating] = useState<number>(0);
   const [comment, setComment] = useState('');
   const [photoDataUrl, setPhotoDataUrl] = useState('');
@@ -100,7 +71,6 @@ export default function ReviewModal({
     if (open) {
       openedAtRef.current = Date.now();
     } else {
-      setSelectedProduct(null);
       setRating(0);
       setComment('');
       setPhotoDataUrl('');
@@ -132,10 +102,6 @@ export default function ReviewModal({
     e.preventDefault();
     setSubmitError('');
 
-    if (!selectedProduct) {
-      setSubmitError('Selecione o cabide que você recebeu.');
-      return;
-    }
     if (rating < 1 || rating > 5) {
       setSubmitError('Escolha uma nota de 1 a 5 estrelas.');
       return;
@@ -154,7 +120,7 @@ export default function ReviewModal({
         credentials: 'include',
         headers,
         body: JSON.stringify({
-          productId: selectedProduct,
+          productId: 'veludo',
           rating,
           comment: comment.trim(),
           photoDataUrl,
@@ -227,39 +193,16 @@ export default function ReviewModal({
               </div>
 
               <div className="field-group">
-                <span className="field-label">
-                  Selecione o cabide que você recebeu
-                </span>
-                <div
-                  className="review-hanger-grid"
-                  role="radiogroup"
-                  aria-label="Selecione o cabide que você recebeu"
-                >
-                  {HANGER_CHOICES.map((item) => {
-                    const active = selectedProduct === item.id;
-                    return (
-                      <button
-                        key={item.id}
-                        type="button"
-                        role="radio"
-                        aria-checked={active}
-                        className={`review-hanger-card${
-                          active ? ' is-selected' : ''
-                        }`}
-                        onClick={() => {
-                          setSelectedProduct(item.id);
-                          setSubmitError('');
-                        }}
-                      >
-                        <img
-                          src={item.image}
-                          alt={item.label}
-                          className="review-hanger-img"
-                        />
-                        <span className="review-hanger-name">{item.label}</span>
-                      </button>
-                    );
-                  })}
+                <div className="review-hanger-single">
+                  <img
+                    src="/assets/cabide/cabide-hero.png"
+                    alt="Cabide de Veludo Preto"
+                    className="review-hanger-img"
+                  />
+                  <div>
+                    <span className="review-hanger-name">Cabide de Veludo Preto</span>
+                    <span className="review-hanger-sub">Kit 10 unidades</span>
+                  </div>
                 </div>
               </div>
 

@@ -23,10 +23,10 @@ interface VoiceAssistantModalProps {
 }
 
 const SUGGESTED_QUESTIONS = [
-  'Qual a diferença entre veludo, madeira e plástico?',
+  'O Cabide de Veludo segura seda e alça fina?',
   'Como organizar o guarda-roupa pequeno?',
-  'Como tirar cheiro de mofo de casaco?',
-  'Como funciona o frete para cada modelo?',
+  'O frete é grátis para minha cidade?',
+  'Qual a garantia e como funciona a troca?',
 ];
 
 function float32ToBase64Pcm16(input: Float32Array): string {

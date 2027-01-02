@@ -116,39 +116,18 @@ Informações oficiais da CABIDE BOM (use exatamente estes dados para dúvidas s
    - Perfil ultrafino (aproximadamente 0,5 cm), economiza espaço no varão.
    - Gancho metálico cromado giratório 360° com ponta arredondada.
    - Cavas laterais para alças finas e barra inferior para calças.
-   - Kit e preço (opção única fixa):
-     • Kit 10 unidades: R$ 49,90 (R$ 4,99/un)
-
-2. Cabide de Madeira Natural:
-   - Madeira maciça natural envernizada, corpo encorpado e firme.
-   - Ideal para blazers, casacos, jaquetas e ternos sem deformar os ombros.
-   - Gancho cromado giratório com ponta arredondada, cavas laterais e barra inferior firme para calças.
-   - Kit e preço (opção única fixa):
-     • Kit 10 unidades: R$ 84,90 (R$ 8,49/un)
-
-3. Cabide de Plástico Preto:
-   - Leve e prático, indicado para roupas leves, como camisas e camisetas.
-   - Cor preta em acabamento fosco, com gancho curvo na mesma cor, barra inferior reta para calças e saias, e encaixes laterais para alças.
-   - Kit e preço (opção única fixa):
-     • Kit 20 unidades: R$ 29,90 (Oferta Relâmpago)
-
-4. Cabides Infantis:
-   - Leve e prático para roupas infantis, disponível nas cores Rosa e Branco, com encaixes laterais para alças e barra inferior reta.
-   - Kit e preço (opção única fixa):
-     • Kit 20 unidades: R$ 29,90
-
-5. Frete e entrega:
-   - Cabide de Veludo Preto e Cabide de Madeira Natural têm frete grátis para todo o Brasil.
-   - Regras de frete do Cabide de Plástico Preto e Cabides Infantis (Kit 20 unidades):
-     • Frete grátis no estado de São Paulo (SP) e 40% de desconto no frete (cliente paga 60%) nos demais estados.
-     • Carrinho misto (com Veludo ou Madeira): o frete do pacote inteiro é calculado pelo Melhor Envio e a regra acima vale somente sobre a parte proporcional ao peso do Plástico Preto/Infantil (Veludo e Madeira continuam com frete grátis).
+   - Produto oficial único: Cabide de Veludo Preto (Kit 10 unidades)
+   - Preço fixo: R$ 49,90 (R$ 4,99 por unidade)
+   - Frete: FRETE GRÁTIS (R$ 0,00) para todo o Brasil via Melhor Envio.
    - Envio após confirmação do pagamento.
-   - Após confirmar o recebimento da encomenda em "Meus pedidos", o cliente pode avaliar o produto comprado.
+   - Após receber o pedido, o cliente pode acompanhar status e código de rastreio em "Meus pedidos" e avaliar o produto no site.
 
-6. Como pedir e pagamento:
-   - O cliente finaliza direto no site (Pix ou Boleto via Banco Cora) ou tira dúvidas pelo suporte no WhatsApp oficial da CABIDE BOM: (11) 93234-3284 (https://wa.me/5511932343284).
+2. Como pedir e pagamento:
+   - Compra feita diretamente no site por Pix ou Boleto via Banco Cora.
+   - Suporte para dúvidas pelo WhatsApp oficial da CABIDE BOM: (11) 93234-3284 (https://wa.me/5511932343284).
 
-7. Garantia:
+3. Garantia:
+   - 7 dias de direito de arrependimento após o recebimento.
    - 30 dias de satisfação garantida (troca ou reembolso sem burocracia).
    - 90 dias contra defeitos de fabricação.`;
 

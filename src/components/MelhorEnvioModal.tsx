@@ -162,7 +162,7 @@ export default function MelhorEnvioModal({
                 ? 'Informe o seu CEP de destino. O frete é calculado pelo Melhor Envio com o peso total e o desconto vale na parte do Cabide de Plástico Preto (veludo e madeira seguem grátis).'
                 : hasPlastico
                 ? 'Informe o seu CEP de destino. Kit 20 unidades: frete grátis em SP e 40% de desconto fora de SP.'
-                : 'Informe apenas o seu CEP de destino. O frete grátis já está aplicado automaticamente para veludo e madeira na CABIDE BOM.'}
+                : 'Informe apenas o seu CEP de destino. O frete grátis já está aplicado automaticamente para o Kit 10 unidades de Cabide de Veludo Preto.'}
             </p>
           </div>
           <button
